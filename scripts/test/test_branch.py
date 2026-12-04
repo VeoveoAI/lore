@@ -1729,8 +1729,11 @@ def test_branch_archive_unreachable_remote_fails(new_lore_repo):
     # and the connection failure is not a not-found, so the command must fail.
     with pytest.raises(LoreException):
         repo.branch_archive("unreachable-remote")
+
+
 @pytest.mark.smoke
-def test_branch_archive_dry_run_preserves_local_and_remote(new_lore_repo):
+@pytest.mark.parametrize("remote", [False, True])
+def test_branch_archive_dry_run_preserves_local_and_remote(new_lore_repo, remote):
     """A dry run leaves the branch live in both instances of its state."""
     repo: Lore = new_lore_repo()
     repo.write_commit_push("Initial", {"file.txt": ["base\n"]})
@@ -1739,10 +1742,12 @@ def test_branch_archive_dry_run_preserves_local_and_remote(new_lore_repo):
     repo.branch_switch("main")
 
     before = {
-        scope: parse_jsonl(repo.branch_info("dry-run-feature", json=True, **{scope: True}), "branchInfo")[0]
+        scope: parse_jsonl(
+            repo.branch_info("dry-run-feature", json=True, **{scope: True}), "branchInfo"
+        )[0]
         for scope in ("local", "remote")
     }
-    repo.branch_archive("dry-run-feature", dry_run=True)
+    repo.branch_archive("dry-run-feature", dry_run=True, remote=remote)
     for scope, expected in before.items():
         actual = parse_jsonl(
             repo.branch_info("dry-run-feature", json=True, **{scope: True}), "branchInfo"
@@ -1751,6 +1756,9 @@ def test_branch_archive_dry_run_preserves_local_and_remote(new_lore_repo):
         assert actual["archived"] is False
 
     repo.branch_archive("dry-run-feature")
-    assert parse_jsonl(
-        repo.branch_info("dry-run-feature", json=True, remote=True), "branchInfo"
-    )[0]["archived"] is True
+    for scope, expected in before.items():
+        actual = parse_jsonl(
+            repo.branch_info(expected["id"], json=True, **{scope: True}), "branchInfo"
+        )[0]
+        assert actual["id"] == expected["id"]
+        assert actual["archived"] is True
