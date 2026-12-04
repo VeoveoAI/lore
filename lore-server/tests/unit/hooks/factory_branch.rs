@@ -168,6 +168,7 @@ async fn both_existing_push_handlers_invoke_the_guard_with_verified_identity() {
                     immutable.clone(),
                     mutable.clone(),
                     Context::from_str(REPO).unwrap().into(),
+                    lore_revision::state::no_link_traversal(),
                 ),
             );
             lore_revision::branch::create(
@@ -200,11 +201,13 @@ async fn both_existing_push_handlers_invoke_the_guard_with_verified_identity() {
                 v0,
                 authorizer.clone(),
                 immutable.clone(),
+                None,
                 mutable.clone(),
                 Arc::new(MockNotificationSender::new()),
                 &dispatcher,
                 lore_revision::branch::DEFAULT_HISTORY_STEP_SIZE,
                 Default::default(),
+                lore_server::grpc::handlers::branch_push::DEFAULT_MAX_FRAGMENT_LOOKUPS_IN_FLIGHT,
                 &Instruments,
             )
             .await
@@ -226,11 +229,13 @@ async fn both_existing_push_handlers_invoke_the_guard_with_verified_identity() {
                 v1,
                 authorizer,
                 immutable,
+                None,
                 mutable,
                 Arc::new(MockNotificationSender::new()),
                 &dispatcher,
                 lore_revision::branch::DEFAULT_HISTORY_STEP_SIZE,
                 Default::default(),
+                lore_server::grpc::handlers::branch_push::DEFAULT_MAX_FRAGMENT_LOOKUPS_IN_FLIGHT,
                 &Instruments,
             )
             .await

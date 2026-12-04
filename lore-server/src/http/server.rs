@@ -369,6 +369,8 @@ async fn serve_health_only<L: Listener<Addr = SocketAddr>>(
     Ok(())
 }
 
+/// Serves the router with each connection's native peer address.
+#[lore_macro::test_pub]
 async fn serve_app<L: Listener<Addr = SocketAddr>>(
     listener: L,
     app: Router,

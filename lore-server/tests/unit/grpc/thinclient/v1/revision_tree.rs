@@ -1623,6 +1623,7 @@ mod under_the_servers_layers {
                     immutable_store.clone(),
                     mutable_store.clone(),
                     repository,
+                    no_link_traversal(),
                 ))
             };
             let (_, granted_tip) = push_branch_with_files(&context(granted), &["mine.txt"]).await;

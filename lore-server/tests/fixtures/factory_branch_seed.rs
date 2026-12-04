@@ -49,7 +49,7 @@ fn main() -> anyhow::Result<()> {
                 id: id.data().to_vec().into(), name: format!("vv-hook-fixture-{id}"), default_branch_id: default_branch.data().to_vec().into(), default_branch_name: "main".into(), ..Default::default()
             }, CallerContext { repository_id: Default::default(), user_id: "fixture-operator".into(), is_service_account: false, correlation_id: String::new(), authorization: None }, &RepositoryRegistry::Unregistered, immutable.clone(), mutable.clone(), &HookDispatcher::empty(), &Instruments).await?;
         }
-        let context = Arc::new(RepositoryContext::new_server_context(immutable.clone(), mutable.clone(), repository.into()));
+        let context = Arc::new(RepositoryContext::new_server_context(immutable.clone(), mutable.clone(), repository.into(), lore_revision::state::no_link_traversal()));
         for (id, name) in [(assigned, "assigned"), (other, "other-author")] {
             branch::create(context.clone(), &get_write_token(), id, name, branch::default_category(), "fixture-operator", 1, vec![], false, false).await?;
         }
@@ -64,7 +64,7 @@ fn main() -> anyhow::Result<()> {
             state.set_metadata_hash(metadata_hash);
             let revision = state.serialize(context.clone(), &get_write_token()).await?;
             lore_server::grpc::handlers::branch_push::push(
-                context.clone(), id, revision, PushAccess { write: true, push_protected: false }, false, false,
+                context.clone(), None, id, revision, PushAccess { write: true, push_protected: false }, false, false,
                 branch::DEFAULT_HISTORY_STEP_SIZE, Default::default(),
                 &mut PushReport::new(PushHandler::V1, repository.into()),
             ).await?;

@@ -165,3 +165,45 @@ async fn a_certificate_that_will_not_load_stops_the_server() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn plain_and_tls_listeners_preserve_the_native_peer_address() {
+    use axum::Router;
+    use axum::extract::ConnectInfo;
+    use axum::routing::get;
+    use std::net::SocketAddr;
+
+    LORE_CONTEXT.scope(Arc::new(()), async {
+        for encrypted in [false, true] {
+            let dir = TempDir::new("http-peer-");
+            let (certificate, pem) = write_certificate(dir.path());
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let app = Router::new().route("/peer", get(|ConnectInfo(peer): ConnectInfo<SocketAddr>| async move {
+                peer.ip().to_string()
+            }));
+            let (stop, stopped) = oneshot::channel::<()>();
+            let server = lore_base::lore_spawn!(async move {
+                let signal = async move { let _ = stopped.await; };
+                if encrypted {
+                    let tls = lore_server::http::tls::TlsListener::new(
+                        listener,
+                        lore_server::http::tls::server_config(&certificate).unwrap(),
+                    ).unwrap();
+                    lore_server::http::server::serve_app(tls, app, signal).await
+                } else {
+                    lore_server::http::server::serve_app(listener, app, signal).await
+                }
+            });
+            let client = reqwest::Client::builder()
+                .add_root_certificate(reqwest::Certificate::from_pem(pem.as_bytes()).unwrap())
+                .build().unwrap();
+            let scheme = if encrypted { "https" } else { "http" };
+            let response = client.get(format!("{scheme}://localhost:{port}/peer")).send().await.unwrap();
+            assert_eq!(response.status(), reqwest::StatusCode::OK);
+            assert_eq!(response.text().await.unwrap(), "127.0.0.1");
+            let _ = stop.send(());
+            tokio::time::timeout(Duration::from_secs(10), server).await.unwrap().unwrap().unwrap();
+        }
+    }).await;
+}
