@@ -1104,32 +1104,32 @@ fn non_empty(text: &str) -> Option<String> {
 fn parse_bucket_versioning(body: &[u8]) -> Result<Option<BucketVersioningStatus>, TransportError> {
     let malformed =
         || TransportError::Protocol("malformed bucket versioning configuration".to_string());
-    let body = std::str::from_utf8(body).map_err(|_| malformed())?;
+    let body = std::str::from_utf8(body).map_err(|_invalid_utf8| malformed())?;
     let mut reader = XmlReader::new(body);
-    let root = match reader.next_event().map_err(|_| malformed())? {
+    let root = match reader.next_event().map_err(|_invalid_xml| malformed())? {
         Some(XmlEvent::Open(name)) if local_name(name) == "VersioningConfiguration" => name,
         _ => return Err(malformed()),
     };
     let mut status = None;
     let mut mfa_delete = None;
     loop {
-        match reader.next_event().map_err(|_| malformed())? {
+        match reader.next_event().map_err(|_invalid_xml| malformed())? {
             Some(XmlEvent::Close(name)) if name == root => break,
             Some(XmlEvent::Open(name)) => {
-                let text = match reader.next_event().map_err(|_| malformed())? {
+                let text = match reader.next_event().map_err(|_invalid_xml| malformed())? {
                     Some(XmlEvent::Text(text)) => text,
                     _ => return Err(malformed()),
                 };
-                if !matches!(reader.next_event().map_err(|_| malformed())?, Some(XmlEvent::Close(close)) if close == name)
+                if !matches!(reader.next_event().map_err(|_invalid_xml| malformed())?, Some(XmlEvent::Close(close)) if close == name)
                 {
                     return Err(malformed());
                 }
                 match (local_name(name), text.trim()) {
                     ("Status", "Enabled") if status.is_none() => {
-                        status = Some(BucketVersioningStatus::Enabled)
+                        status = Some(BucketVersioningStatus::Enabled);
                     }
                     ("Status", "Suspended") if status.is_none() => {
-                        status = Some(BucketVersioningStatus::Suspended)
+                        status = Some(BucketVersioningStatus::Suspended);
                     }
                     ("MfaDelete", "Enabled") if mfa_delete.is_none() => mfa_delete = Some(true),
                     ("MfaDelete", "Disabled") if mfa_delete.is_none() => mfa_delete = Some(false),
@@ -1139,7 +1139,10 @@ fn parse_bucket_versioning(body: &[u8]) -> Result<Option<BucketVersioningStatus>
             _ => return Err(malformed()),
         }
     }
-    if reader.next_event().map_err(|_| malformed())?.is_some()
+    if reader
+        .next_event()
+        .map_err(|_invalid_xml| malformed())?
+        .is_some()
         || (mfa_delete == Some(true) && status.is_none())
     {
         return Err(malformed());
