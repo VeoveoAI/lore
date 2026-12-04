@@ -66,7 +66,7 @@ fn main() -> anyhow::Result<()> {
             lore_server::grpc::handlers::branch_push::push(
                 context.clone(), None, id, revision, PushAccess { write: true, push_protected: false }, false, false,
                 branch::DEFAULT_HISTORY_STEP_SIZE, Default::default(),
-                &mut PushReport::new(PushHandler::V1, repository.into()),
+                &mut PushReport::new(PushHandler::V1, repository.into(), lore_server::grpc::handlers::branch_push::DEFAULT_MAX_FRAGMENT_LOOKUPS_IN_FLIGHT),
             ).await?;
         }
         branch::protect(context, main).await?;
