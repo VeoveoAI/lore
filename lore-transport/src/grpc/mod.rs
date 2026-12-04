@@ -1793,12 +1793,8 @@ impl Repository for GRPCRepository {
         with_reconnect(
             &self.connection,
             || async {
-                let access_only = {
-                    let (identity_token, access_token) = self.credentials.tokens();
-                    identity_token.is_empty() && !access_token.is_empty()
-                };
                 if let Some(repository) = id.filter(|id| !id.is_zero())
-                    && access_only
+                    && self.credentials.has_only_access_token()
                 {
                     self.authorized_client(repository)
                         .await

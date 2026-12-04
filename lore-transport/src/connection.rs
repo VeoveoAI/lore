@@ -1019,6 +1019,12 @@ impl SuppliedCredentials {
         !tokens.0.is_empty() || !tokens.1.is_empty()
     }
 
+    /// Whether the caller supplies an access token without an identity token.
+    pub(crate) fn has_only_access_token(&self) -> bool {
+        let tokens = self.tokens.read();
+        tokens.0.is_empty() && !tokens.1.is_empty()
+    }
+
     /// The credentials to use now, as `(identity_token, access_token)`.
     pub fn tokens(&self) -> (String, String) {
         self.tokens.read().clone()
