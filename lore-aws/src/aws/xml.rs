@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
-//! Just enough XML to read the four documents this client receives.
+//! XML documents received by the AWS client.
 //!
-//! S3 error bodies, `ListObjectVersions` results, and STS credential responses — no attributes are
+//! S3 error bodies, versioning configurations, `ListObjectVersions` results, and STS credential responses — no attributes are
 //! read, no namespaces are resolved, and nothing is validated beyond what reading those documents
 //! requires. A pull reader rather than a tree, so a response is walked once with no allocation
 //! except for text that carries an entity or arrives in more than one piece.

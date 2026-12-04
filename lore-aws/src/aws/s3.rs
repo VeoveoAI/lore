@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
-//! The six S3 operations Lore makes.
+//! The S3 operations Lore makes.
 //!
 //! Each addresses a bucket, one object by key — the payload of a fragment, named by its content
 //! hash — or the versions under a key prefix
 //! (<https://docs.aws.amazon.com/AmazonS3/latest/API/API_Operations_Amazon_Simple_Storage_Service.html>).
 //! There is no body to write for any of them but `PutObject`, whose body is the caller's [`Bytes`]
 //! handed straight to the transport, and no body to read for any of them but `GetObject`, which is
-//! streamed, and `ListObjectVersions`, which is a short XML document.
+//! streamed, and the versioning configuration and version listing, which are XML documents.
 //!
 //! `ListObjectVersions` follows the listing's markers to its end, so a key with more versions than
 //! one page holds is listed in full. Object metadata is an ordered pair list rather than a map:
@@ -227,6 +227,20 @@ impl<const N: usize> From<[(ByteStr, ByteStr); N]> for ObjectMetadata {
     }
 }
 
+/// A bucket whose versioning has been enabled, including one whose versioning is suspended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BucketVersioningStatus {
+    Enabled,
+    Suspended,
+}
+
+/// The bucket's versioning configuration. An absent status names a never-versioned bucket.
+#[derive(Debug, Default)]
+pub struct GetBucketVersioningOutput {
+    pub status: Option<BucketVersioningStatus>,
+    pub request_id: Option<ByteStr>,
+}
+
 /// What `HeadObject` answers.
 #[derive(Debug, Default)]
 pub struct HeadObjectOutput {
@@ -310,6 +324,7 @@ impl ListObjectVersionsOutput {
 }
 
 carries_request_id!(
+    GetBucketVersioningOutput,
     HeadObjectOutput,
     GetObjectOutput,
     WriteOutput,
@@ -531,6 +546,20 @@ impl S3Client {
             Err(AwsCallError::Service(error)) if error.code.is_not_found() => Ok(false),
             Err(error) => Err(error),
         }
+    }
+
+    /// Read the bucket's versioning configuration with the client's signed request policy.
+    pub async fn bucket_versioning(&self, bucket: &str) -> S3Result<GetBucketVersioningOutput> {
+        let response = self
+            .core
+            .send::<S3Protocol>(|| {
+                HttpRequest::new(Method::GET, self.url(bucket, None, Some("versioning")))
+            })
+            .await?;
+        Ok(GetBucketVersioningOutput {
+            status: parse_bucket_versioning(&response.body)?,
+            request_id: self.request_id(response.header(S3Protocol::REQUEST_ID_HEADER)),
+        })
     }
 
     /// Read an object's metadata without transferring its bytes.
@@ -1068,4 +1097,52 @@ fn non_empty(text: &str) -> Option<String> {
     } else {
         Some(text.to_owned())
     }
+}
+
+/// Read the complete S3 versioning document, including its final close and trailing content.
+#[lore_macro::test_pub]
+fn parse_bucket_versioning(body: &[u8]) -> Result<Option<BucketVersioningStatus>, TransportError> {
+    let malformed =
+        || TransportError::Protocol("malformed bucket versioning configuration".to_string());
+    let body = std::str::from_utf8(body).map_err(|_| malformed())?;
+    let mut reader = XmlReader::new(body);
+    let root = match reader.next_event().map_err(|_| malformed())? {
+        Some(XmlEvent::Open(name)) if local_name(name) == "VersioningConfiguration" => name,
+        _ => return Err(malformed()),
+    };
+    let mut status = None;
+    let mut mfa_delete = None;
+    loop {
+        match reader.next_event().map_err(|_| malformed())? {
+            Some(XmlEvent::Close(name)) if name == root => break,
+            Some(XmlEvent::Open(name)) => {
+                let text = match reader.next_event().map_err(|_| malformed())? {
+                    Some(XmlEvent::Text(text)) => text,
+                    _ => return Err(malformed()),
+                };
+                if !matches!(reader.next_event().map_err(|_| malformed())?, Some(XmlEvent::Close(close)) if close == name)
+                {
+                    return Err(malformed());
+                }
+                match (local_name(name), text.trim()) {
+                    ("Status", "Enabled") if status.is_none() => {
+                        status = Some(BucketVersioningStatus::Enabled)
+                    }
+                    ("Status", "Suspended") if status.is_none() => {
+                        status = Some(BucketVersioningStatus::Suspended)
+                    }
+                    ("MfaDelete", "Enabled") if mfa_delete.is_none() => mfa_delete = Some(true),
+                    ("MfaDelete", "Disabled") if mfa_delete.is_none() => mfa_delete = Some(false),
+                    _ => return Err(malformed()),
+                }
+            }
+            _ => return Err(malformed()),
+        }
+    }
+    if reader.next_event().map_err(|_| malformed())?.is_some()
+        || (mfa_delete == Some(true) && status.is_none())
+    {
+        return Err(malformed());
+    }
+    Ok(status)
 }

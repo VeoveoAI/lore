@@ -404,6 +404,68 @@ async fn fragmented(store: &Arc<S3PostgresStore>) -> (Partition, Address, Addres
     (p, parent, leaves[0], leaves[1])
 }
 
+async fn sparse_hole_parent_publishes_copies_and_retires_without_a_child_object() {
+    use zerocopy::IntoBytes;
+
+    let store = store().await;
+    let source = partition();
+    let destination = partition();
+    let parent = address(&[0_u8; 128]);
+    let references = [FragmentReference::default()];
+    let payload = Bytes::copy_from_slice(references.as_bytes());
+    let fragment = Fragment {
+        flags: FragmentFlags::PayloadFragmented.bits(),
+        size_payload: payload.len() as u32,
+        size_content: 128,
+    };
+    store
+        .clone()
+        .put(source, parent, fragment, Some(payload.clone()), false)
+        .await
+        .unwrap();
+    let copied = Address {
+        context: uuid::Uuid::new_v4().into(),
+        ..parent
+    };
+    store
+        .clone()
+        .copy(
+            source,
+            parent,
+            destination,
+            copied.context,
+            CopyBehavior::default(),
+        )
+        .await
+        .unwrap();
+    for (partition, address) in [(source, parent), (destination, copied)] {
+        let loaded = store.clone().get(partition, address).await.unwrap();
+        assert_eq!(loaded.payload, Some(payload.clone()));
+        lore_storage::immutable_store::validate_fragment_list(&loaded.fragment, &payload).unwrap();
+    }
+    let stats = Arc::new(StoreObliterateStats::default());
+    store
+        .clone()
+        .obliterate(source, parent, stats.clone())
+        .await
+        .unwrap();
+    store
+        .clone()
+        .obliterate(destination, copied, stats.clone())
+        .await
+        .unwrap();
+    assert_eq!(stats.num_fragments.load(Ordering::Relaxed), 2);
+    assert!(
+        store
+            .clone()
+            .get(destination, copied)
+            .await
+            .unwrap_err()
+            .is_address_not_found()
+    );
+    store.verify(true).await.unwrap();
+}
+
 async fn recursive_obliteration_preserves_shared_and_renewed_child_associations() {
     let store = store().await;
     let (p, parent, one, two) = fragmented(&store).await;
@@ -720,6 +782,7 @@ async fn acceptance_scenario() {
     drop(store);
     native_conformance_against_real_postgres_and_seaweed().await;
     concurrent_cas_has_one_winner_and_zero_removes().await;
+    sparse_hole_parent_publishes_copies_and_retires_without_a_child_object().await;
     delayed_upload_cannot_overwrite_the_published_representation().await;
     canceled_and_failed_publication_remains_unreachable_across_reopen().await;
     late_delete_and_retry_cannot_delete_a_revived_generation().await;

@@ -19,6 +19,7 @@ use tracing::warn;
 use crate::aws::error::AwsCallError;
 use crate::aws::error::S3ErrorCode;
 use crate::aws::observe::observe_aws_operation_callback;
+use crate::aws::s3::GetBucketVersioningOutput;
 use crate::aws::s3::GetObjectOutput;
 use crate::aws::s3::HeadObjectOutput;
 use crate::aws::s3::ListObjectVersionsOutput;
@@ -101,6 +102,26 @@ impl S3Impl {
                 Err(AwsError::Aws(e))
             }
         }
+    }
+
+    /// Read the bucket's versioning configuration.
+    #[tracing::instrument(name = "S3Impl::bucket_versioning", skip_all)]
+    pub async fn bucket_versioning(
+        &self,
+        bucket: &str,
+    ) -> Result<GetBucketVersioningOutput, S3Error> {
+        self.client
+            .bucket_versioning(bucket)
+            .observe(
+                self.instruments.operation_latency_histogram.clone(),
+                self.instruments
+                    .instrument_provider
+                    .get_labels_for_operation_context("get_bucket_versioning"),
+                observe_aws_operation_callback(self.slow_operation_duration),
+            )
+            .await
+            .output
+            .map_err(AwsError::Aws)
     }
 
     #[tracing::instrument(name = "S3Impl::head_object", skip_all)]

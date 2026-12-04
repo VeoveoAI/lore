@@ -26,7 +26,7 @@ The operator creates the schema and its dedicated login in the existing database
 The login owns only that schema. Startup creates the native tables there; it never
 creates a database, schema, role, migration ledger or compatibility data. Use a
 secret connection URL in the named environment variable or a private `0600` file.
-S3 authentication uses the native AWS SDK provider chain. The bucket must never
+S3 authentication uses the native Lore AWS credential provider chain. The bucket must never
 have enabled versioning. Startup checks `GetBucketVersioning`; serving also needs
 `HeadBucket`, `PutObject`, `GetObject`, `HeadObject` and `DeleteObject`. The bucket
 and its credentials must be private and dedicated to this store. Endpoint, TLS

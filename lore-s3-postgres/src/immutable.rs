@@ -6,6 +6,8 @@ use std::sync::atomic::Ordering;
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures::TryStreamExt;
+use lore_aws::aws::error::AwsCallError;
+use lore_aws::aws_error::AwsError;
 use lore_aws::s3::S3;
 use lore_aws::store::object_metadata::from_object_metadata;
 use lore_aws::store::object_metadata::to_object_metadata;
@@ -47,13 +49,10 @@ impl S3PostgresStore {
     /// Open a dedicated, unversioned bucket. Native AWS credential custody belongs to the client.
     pub async fn new(database: Database, s3: S3, bucket: String) -> Result<Arc<Self>, StoreError> {
         let versioning = s3
-            .sdk_client()
-            .get_bucket_versioning()
-            .bucket(&bucket)
-            .send()
+            .bucket_versioning(&bucket)
             .await
             .map_err(|_error| StoreError::internal("Cannot inspect S3 bucket versioning"))?;
-        if versioning.status().is_some() {
+        if versioning.status.is_some() {
             return Err(StoreError::internal(
                 "S3 PostgreSQL storage requires a bucket that has never enabled versioning",
             ));
@@ -114,8 +113,8 @@ impl S3PostgresStore {
             .get_object(&self.bucket, key, None)
             .await
             .map_err(|error| {
-                if let lore_aws::aws_error::AwsError::AwsSdkError(error) = error
-                    && error.as_service_error().is_some_and(|e| e.is_no_such_key())
+                if let AwsError::Aws(AwsCallError::Service(error)) = error
+                    && error.code.is_no_such_key()
                 {
                     return StoreError::from(lore_base::error::PayloadNotFound::from(hash));
                 }
@@ -127,23 +126,20 @@ impl S3PostgresStore {
         let size = output
             .content_length()
             .ok_or_else(|| StoreError::internal("S3 response omitted content length"))?;
-        if size < 0 || size as u64 != u64::from(fragment.size_payload) {
+        if size != u64::from(fragment.size_payload) {
             return Err(StoreError::internal(
                 "S3 fragment metadata and object length disagree",
             ));
         }
-        // The SDK stream is untrusted even after Content-Length: stop before an oversized body
+        // The response stream is bounded even after Content-Length: stop before an oversized body
         // can cause an unbounded allocation. Each fragment has the native fixed size ceiling.
         let mut body = output.body;
         let mut bytes = bytes::BytesMut::with_capacity(fragment.size_payload as usize);
         loop {
-            let Some(chunk) = body
-                .try_next()
-                .await
-                .map_err(|_error| StoreError::internal("S3 payload stream failed"))?
-            else {
+            let Some(chunk) = body.next().await else {
                 break;
             };
+            let chunk = chunk.map_err(|_error| StoreError::internal("S3 payload stream failed"))?;
             if bytes.len().saturating_add(chunk.len()) > fragment.size_payload as usize {
                 return Err(StoreError::internal("S3 payload exceeds its declared size"));
             }
@@ -195,6 +191,7 @@ impl S3PostgresStore {
         let hashes: std::collections::BTreeSet<Hash> = payload
             .as_type_slice::<FragmentReference>()
             .iter()
+            .filter(|reference| !reference.is_hole())
             .map(|r| r.hash)
             .collect();
         let hashes: Vec<Vec<u8>> = hashes.iter().map(|h| h.data().to_vec()).collect();
@@ -277,7 +274,11 @@ impl S3PostgresStore {
             {
                 lore_storage::immutable_store::validate_fragment_list(&fragment, &payload)?;
                 let payload = payload.to_aligned::<FragmentReference>();
-                for reference in payload.as_type_slice::<FragmentReference>() {
+                for reference in payload
+                    .as_type_slice::<FragmentReference>()
+                    .iter()
+                    .filter(|reference| !reference.is_hole())
+                {
                     sqlx::query("INSERT INTO retired_children(parent_key,hash,partition_id,context,association_id) SELECT $1,hash,partition_id,context,id FROM associations WHERE hash=$2 AND partition_id=$3 AND context=$4 ON CONFLICT DO NOTHING")
                         .bind(&key).bind(reference.hash.data().as_slice()).bind(partition.data().as_slice()).bind(address.context.data().as_slice())
                         .execute(&mut *tx).await.map_err(pg_error)?;
@@ -379,7 +380,7 @@ impl ImmutableStore for S3PostgresStore {
         tokio::time::timeout(timeout, async {
             let (postgres, s3) = tokio::join!(
                 sqlx::query("SELECT 1").execute(&self.database.pool),
-                self.s3.bucket_exists(self.bucket.clone())
+                self.s3.bucket_exists(&self.bucket)
             );
             postgres.is_ok() && matches!(s3, Ok(true))
         })
@@ -460,9 +461,7 @@ impl ImmutableStore for S3PostgresStore {
         };
         let output = match self.s3.head_object(&self.bucket, &key).await {
             Ok(output) => output,
-            Err(lore_aws::aws_error::AwsError::AwsSdkError(error))
-                if error.as_service_error().is_some_and(|e| e.is_not_found()) =>
-            {
+            Err(AwsError::Aws(AwsCallError::Service(error))) if error.code.is_no_such_key() => {
                 self.invalidate_missing(address.hash, &key).await?;
                 return Err(StoreError::from(lore_base::error::PayloadNotFound::from(
                     address.hash,
@@ -477,7 +476,7 @@ impl ImmutableStore for S3PostgresStore {
         let mut fragment = from_object_metadata(output.metadata())
             .map_err(|_error| StoreError::internal("Invalid S3 fragment object metadata"))?;
         lore_storage::validate_fragment_metadata(&fragment)?;
-        if output.content_length() != Some(i64::from(fragment.size_payload)) {
+        if output.content_length() != Some(u64::from(fragment.size_payload)) {
             return Err(StoreError::internal(
                 "S3 fragment metadata and object length disagree",
             ));

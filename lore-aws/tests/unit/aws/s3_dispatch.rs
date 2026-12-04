@@ -644,3 +644,45 @@ async fn a_no_such_key_arrives_as_itself() {
     // support asks for, and only *successful* responses pay to carry one.
     assert_eq!(error.request_id(), Some("STUB-REQ"));
 }
+
+#[tokio::test]
+async fn bucket_versioning_uses_the_native_signed_bucket_route() {
+    let server = StubServer::start(vec![StubResponse::new(
+        200,
+        "<VersioningConfiguration><Status>Suspended</Status></VersioningConfiguration>",
+    )])
+    .await;
+    let client = client_for(&server, Duration::from_secs(5));
+    assert_eq!(
+        client.bucket_versioning(BUCKET).await.unwrap().status,
+        Some(lore_aws::aws::s3::BucketVersioningStatus::Suspended)
+    );
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].method, "GET");
+    assert_eq!(requests[0].target, "/lore-store?versioning");
+    assert!(requests[0].body.is_empty());
+    assert!(
+        requests[0]
+            .header("authorization")
+            .unwrap()
+            .contains("/eu-west-1/s3/aws4_request")
+    );
+}
+
+#[tokio::test]
+async fn bucket_versioning_refusals_and_transport_failures_stay_failures() {
+    let server = StubServer::start(vec![StubResponse::new(
+        403,
+        "<Error><Code>AccessDenied</Code></Error>",
+    )])
+    .await;
+    let client = client_for(&server, Duration::from_secs(5));
+    assert!(matches!(client.bucket_versioning(BUCKET).await,
+        Err(AwsCallError::Service(error)) if error.code == S3ErrorCode::AccessDenied));
+    assert_eq!(server.requests().len(), 1);
+
+    let disconnected = StubServer::start(vec![StubResponse::hangup()]).await;
+    let client = client_for(&disconnected, Duration::from_millis(200));
+    assert!(client.bucket_versioning(BUCKET).await.is_err());
+}

@@ -649,3 +649,57 @@ fn a_shedding_status_is_backed_off_under_any_code() {
 
     assert!(!is_overloaded(&rejected));
 }
+
+#[test]
+fn versioning_configuration_distinguishes_never_enabled_and_suspended() {
+    use BucketVersioningStatus::Enabled;
+    use BucketVersioningStatus::Suspended;
+    for (body, expected) in [
+        ("<VersioningConfiguration/>", None),
+        (
+            "<?xml version=\"1.0\"?><VersioningConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"></VersioningConfiguration>",
+            None,
+        ),
+        (
+            "<s3:VersioningConfiguration><s3:Status>Enabled</s3:Status></s3:VersioningConfiguration>",
+            Some(Enabled),
+        ),
+        (
+            "<VersioningConfiguration><Status>Suspended</Status><MfaDelete>Disabled</MfaDelete></VersioningConfiguration>",
+            Some(Suspended),
+        ),
+    ] {
+        assert_eq!(parse_bucket_versioning(body.as_bytes()).unwrap(), expected);
+    }
+}
+
+#[test]
+fn invalid_versioning_never_reads_as_an_unversioned_bucket() {
+    for body in [
+        "",
+        "<Error/>",
+        "<VersioningConfiguration>",
+        "<VersioningConfiguration></Wrong>",
+        "<VersioningConfiguration><Status>Enabled</Other></VersioningConfiguration>",
+        "<VersioningConfiguration><Status>Disabled</Status></VersioningConfiguration>",
+        "<VersioningConfiguration><Status/></VersioningConfiguration>",
+        "<VersioningConfiguration><Status>Enabled</Status><Status>Suspended</Status></VersioningConfiguration>",
+        "<VersioningConfiguration><MfaDelete>Enabled</MfaDelete></VersioningConfiguration>",
+        "<VersioningConfiguration><Unknown/></VersioningConfiguration>",
+        "<VersioningConfiguration/>trailing",
+        "<VersioningConfiguration/><Other/>",
+        "<VersioningConfiguration/><!--unterminated",
+    ] {
+        assert!(
+            matches!(
+                parse_bucket_versioning(body.as_bytes()),
+                Err(TransportError::Protocol(_))
+            ),
+            "{body}"
+        );
+    }
+    assert!(matches!(
+        parse_bucket_versioning(b"\xff"),
+        Err(TransportError::Protocol(_))
+    ));
+}
