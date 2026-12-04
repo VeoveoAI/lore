@@ -8,6 +8,7 @@ use lore_base::types::Hash;
 use lore_base::types::Partition;
 use lore_storage::FlushOptions;
 use lore_storage::MutableStore;
+use lore_storage::ReadConsistency;
 use lore_storage::StoreError;
 use lore_storage::store_types::KeyType;
 use lore_storage::store_types::KeyValueStream;
@@ -51,7 +52,7 @@ impl PostgresMutableStore {
                 .await
                 .map_err(pg_error)?;
         let previous = previous.map_or(Hash::default(), |v| Hash::from(v.as_slice()));
-        if expected.is_none_or(|expected| previous == expected) {
+        if previous != value && expected.is_none_or(|expected| previous == expected) {
             if value.is_zero() {
                 sqlx::query("DELETE FROM mutable_refs WHERE partition_id=$1 AND key=$2")
                     .bind(partition.data().as_slice())
@@ -76,6 +77,10 @@ impl MutableStore for PostgresMutableStore {
         self: Arc<Self>,
     ) -> Result<Option<lore_storage::local::store_lock::StoreGuard>, StoreError> {
         Ok(None)
+    }
+
+    fn stored_typed_key(&self, key: Hash, key_type: KeyType) -> Hash {
+        typed_key(key, key_type)
     }
 
     async fn load(
@@ -126,6 +131,7 @@ impl MutableStore for PostgresMutableStore {
         self: Arc<Self>,
         partition: Partition,
         kind: KeyType,
+        _consistency: ReadConsistency,
     ) -> Result<KeyValueStream, StoreError> {
         let (stream, sender) = KeyValueStream::new();
         if kind == KeyType::Untyped {
@@ -133,6 +139,7 @@ impl MutableStore for PostgresMutableStore {
         }
         // The native stream has an unbounded sender and no error item. Bound materialization,
         // failing the operation before exposing a truncated catalog.
+        // Both consistency modes read the primary connection.
         let rows = sqlx::query("SELECT key,value FROM mutable_refs WHERE ($1::boolean OR partition_id=$2) AND get_byte(key,2)=$3 LIMIT 100001")
             .bind(partition.is_zero()).bind(partition.data().as_slice()).bind(kind as i32).fetch_all(&self.database.pool).await.map_err(pg_error)?;
         if rows.len() > 100000 {

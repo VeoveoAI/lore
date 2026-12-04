@@ -25,6 +25,7 @@ integration-tests = []
 test-util = []
 
 [dev-dependencies]
+lore-storage = { workspace = true, features = ["test-util"] }
 lore-base = { workspace = true, features = ["test-util"] }
 lore-s3-postgres = { workspace = true, features = ["test-util"] }
 rand = { workspace = true }

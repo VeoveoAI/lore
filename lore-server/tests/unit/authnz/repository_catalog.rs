@@ -16,12 +16,15 @@ use lore_proto::lore::user::v1::RepositoryListRequest;
 use lore_proto::lore::user::v1::RepositoryListResponse;
 use lore_proto::lore::user::v1::RepositoryRegisterRequest;
 use lore_proto::lore::user::v1::RepositoryRegisterResponse;
+use lore_proto::lore::user::v1::RepositoryRenameRequest;
+use lore_proto::lore::user::v1::RepositoryRenameResponse;
 use lore_proto::lore::user::v1::RepositoryUnregisterRequest;
 use lore_proto::lore::user::v1::RepositoryUnregisterResponse;
 use lore_proto::lore::user::v1::repository_registry_service_server::RepositoryRegistryService;
 use lore_proto::lore::user::v1::repository_registry_service_server::RepositoryRegistryServiceServer;
 use lore_revision::repository;
 use lore_revision::repository::RepositoryContext;
+use lore_revision::state::allow_all_repositories;
 use lore_server::auth::jwt::AuthorizationToken;
 use lore_server::authnz::repository_authorizer::Action;
 use lore_server::authnz::repository_authorizer::RepositoryAuthorizer;
@@ -59,6 +62,7 @@ async fn stores_holding(ids: &[RepositoryId]) -> (Arc<dyn ImmutableStore>, Arc<d
         immutable.clone(),
         mutable.clone(),
         Context::default().into(),
+        allow_all_repositories(),
     ));
     for (index, id) in ids.iter().enumerate() {
         repository::store_name_to_id(context.clone(), format!("repository-{index}"), *id)
@@ -619,6 +623,7 @@ async fn construction_agrees_with_selection() {
             auth.as_ref(),
             auth_url,
             user_url,
+            &lore_server::settings::AuthServiceClientSettings::DEFAULT,
             immutable.clone(),
             mutable.clone(),
         )
@@ -626,61 +631,34 @@ async fn construction_agrees_with_selection() {
     }
 }
 
-/// Creation and deletion register at `[environment.endpoint] user_url` or
-/// `auth_url` when either is set, as upstream selects; without both, at the
-/// auth service an `auth_service` catalog lists from, so a repository created
-/// on a token-claim deployment reaches the grant store that lists it. A
-/// baseline catalog lists from the server's own store and registers nothing.
 #[tokio::test]
 async fn creation_registers_at_the_auth_service_the_catalog_lists_from() {
-    use lore_server::authnz::repository_registry::RepositoryRegistry;
+    use lore_server::authnz::repository_registry::{RegistrySelection, select_repository_registry};
 
     const CATALOG: &str = "https://catalog.example.com";
     const USER_URL: &str = "https://users.example.com";
-    let environment = |auth_url: Option<&str>, user_url: Option<&str>| {
-        lore_revision::environment::EnvironmentConfig {
-            endpoint: Some(lore_transport::Endpoint {
-                auth_url: auth_url.map(str::to_string),
-                user_url: user_url.map(str::to_string),
-                ..Default::default()
-            }),
-            ..Default::default()
-        }
-    };
-    let catalog = AuthClientRepositoryCatalog::new(CATALOG.to_string());
+    let catalog = AuthClientRepositoryCatalog::new(
+        CATALOG.to_string(),
+        tonic::transport::Channel::from_static(CATALOG).connect_lazy(),
+    );
     let held = baseline(BaselineAccess::Denied, &[]).await;
-    let auth_url = AUTH_URL.expect("a test auth URL");
+    for user_url in [None, Some("")] {
+        assert_eq!(
+            select_repository_registry(None, user_url, catalog.auth_service_url()),
+            RegistrySelection::AuthService(CATALOG.to_string())
+        );
+    }
     assert_eq!(
-        RepositoryRegistry::of_catalog(&environment(None, None), &catalog),
-        RepositoryRegistry::AuthService(CATALOG.to_string())
+        select_repository_registry(AUTH_URL, None, catalog.auth_service_url()),
+        RegistrySelection::AuthService(AUTH_URL.unwrap().to_string())
     );
     assert_eq!(
-        RepositoryRegistry::of_catalog(&environment(None, Some("")), &catalog),
-        RepositoryRegistry::AuthService(CATALOG.to_string()),
-        "an empty user_url counts as unset"
+        select_repository_registry(None, Some(USER_URL), catalog.auth_service_url()),
+        RegistrySelection::UserService(USER_URL.to_string())
     );
     assert_eq!(
-        RepositoryRegistry::of_catalog(&environment(AUTH_URL, None), &catalog),
-        RepositoryRegistry::AuthService(auth_url.to_string())
-    );
-    assert_eq!(
-        RepositoryRegistry::of_catalog(&environment(None, Some(USER_URL)), &catalog),
-        RepositoryRegistry::UserService(USER_URL.to_string())
-    );
-    assert_eq!(
-        RepositoryRegistry::of_catalog(
-            &lore_revision::environment::EnvironmentConfig::default(),
-            &catalog
-        ),
-        RepositoryRegistry::AuthService(CATALOG.to_string())
-    );
-    assert_eq!(
-        RepositoryRegistry::of_catalog(&environment(None, None), held.as_ref()),
-        RepositoryRegistry::Unregistered
-    );
-    assert_eq!(
-        RepositoryRegistry::of_catalog(&environment(AUTH_URL, None), held.as_ref()),
-        RepositoryRegistry::AuthService(auth_url.to_string())
+        select_repository_registry(None, None, held.auth_service_url()),
+        RegistrySelection::Unregistered
     );
 }
 
@@ -767,6 +745,13 @@ impl RepositoryRegistryService for Registry {
     ) -> Result<tonic::Response<RepositoryUnregisterResponse>, Status> {
         Err(Status::unimplemented("not under test"))
     }
+
+    async fn repository_rename(
+        &self,
+        _request: tonic::Request<RepositoryRenameRequest>,
+    ) -> Result<tonic::Response<RepositoryRenameResponse>, Status> {
+        Err(Status::unimplemented("not under test"))
+    }
 }
 
 async fn serve(repositories: Vec<Vec<u8>>) -> (String, Arc<Registry>) {
@@ -796,7 +781,7 @@ async fn repository_registry_catalog_pages_the_stream() {
     streamed.push(ids[2].as_ref().to_vec());
     streamed.push(vec![1, 2, 3]);
     let (url, registry) = serve(streamed).await;
-    let catalog = RepositoryRegistryCatalog::new(url);
+    let catalog = RepositoryRegistryCatalog::new(crate::util::test_support::auth_channel(&url));
     let claims = AuthorizationToken::default();
     let token = VerifiedToken {
         raw: "raw.jwt",
@@ -834,7 +819,9 @@ async fn repository_registry_catalog_pages_the_stream() {
 async fn repository_registry_catalog_lists_everything_through_list_all() {
     let ids = identifiers(3);
     let (url, _) = serve(ids.iter().map(|id| id.as_ref().to_vec()).collect()).await;
-    let catalog: Arc<dyn RepositoryCatalog> = Arc::new(RepositoryRegistryCatalog::new(url));
+    let catalog: Arc<dyn RepositoryCatalog> = Arc::new(RepositoryRegistryCatalog::new(
+        crate::util::test_support::auth_channel(&url),
+    ));
     let mut expected = ids.clone();
     expected.sort_unstable();
     assert_eq!(catalog.list_all(None, BUDGET).await.unwrap(), expected);
@@ -846,16 +833,18 @@ async fn repository_registry_catalog_lists_everything_through_list_all() {
 async fn repository_registry_catalog_refuses_a_stream_over_the_limit() {
     let ids = identifiers(4);
     let (url, _) = serve(ids.iter().map(|id| id.as_ref().to_vec()).collect()).await;
-    let err = RepositoryRegistryCatalog::with_limit(url.clone(), 3)
-        .list_repositories(None, None, None)
-        .await
-        .unwrap_err();
+    let err =
+        RepositoryRegistryCatalog::with_limit(crate::util::test_support::auth_channel(&url), 3)
+            .list_repositories(None, None, None)
+            .await
+            .unwrap_err();
     assert_eq!(err.code(), Code::ResourceExhausted);
 
-    let (listed, _) = RepositoryRegistryCatalog::with_limit(url, 4)
-        .list_repositories(None, None, None)
-        .await
-        .unwrap();
+    let (listed, _) =
+        RepositoryRegistryCatalog::with_limit(crate::util::test_support::auth_channel(&url), 4)
+            .list_repositories(None, None, None)
+            .await
+            .unwrap();
     assert_eq!(listed.len(), 4);
 }
 

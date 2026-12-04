@@ -18,6 +18,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::middleware;
 use axum::routing;
 use axum::serve::Listener;
+use axum::serve::ListenerExt;
 use blake3;
 use hex;
 use lore_base::lore_spawn_net;
@@ -326,21 +327,21 @@ fn build_router(
     Ok(create_router(shared_state, health, settings))
 }
 
-async fn serve_health_only<L: Listener>(
+async fn serve_health_only<L: Listener<Addr = SocketAddr>>(
     listener: L,
     app: Router,
     store_owner: Arc<dyn lore_storage::ImmutableStore>,
     signal: impl Future<Output = ()> + Send + 'static,
-) -> Result<()>
-where
-    L::Addr: std::fmt::Debug,
-{
+) -> Result<()> {
     let cancellation = CancellationToken::new();
     let _cancel_on_drop = cancellation.clone().drop_guard();
     // Cancellation signals Axum's connection tasks before the serving task releases the store.
     let server = lore_spawn_net!(async move {
         let shutdown_cancellation = cancellation.clone();
-        let server = axum::serve(listener, app)
+        let server = axum::serve(
+            listener.tap_io(|_| {}),
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
             .with_graceful_shutdown(async move {
                 tokio::select! {
                     _ = signal => {},
@@ -368,16 +369,16 @@ where
     Ok(())
 }
 
-async fn serve_app<L: Listener>(
+async fn serve_app<L: Listener<Addr = SocketAddr>>(
     listener: L,
     app: Router,
     signal: impl Future<Output = ()> + Send + 'static,
-) -> Result<()>
-where
-    L::Addr: std::fmt::Debug,
-{
+) -> Result<()> {
     lore_spawn_net!(async move {
-        axum::serve(listener, app)
+        axum::serve(
+            listener.tap_io(|_| {}),
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
             .with_graceful_shutdown(signal)
             .await
     })

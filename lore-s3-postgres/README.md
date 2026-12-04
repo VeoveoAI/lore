@@ -121,3 +121,12 @@ branch and protected-main JSON identities. Do not run the fixture against a stor
 owned by a live Lore server. Reset disposable development state and reseed from
 retained source and trusted configuration when changing the backend; no conversion
 from local packfiles is implemented.
+
+## Mutable store interface
+
+The stored typed key places the native key type in byte 2. Listings read the
+PostgreSQL primary for both strong and eventual consistency requests. Same-value
+compare-and-swap leaves the row unchanged, including zero-to-zero on an absent
+key. The upstream mutable-store conformance battery runs against the real adapter
+in `real_backend_acceptance`, including scope key types, typed-key enumeration
+and absent/zero behavior.
