@@ -45,6 +45,12 @@ only when no identity token exists. When both credentials are supplied, the iden
 the authentication credential and the access token remains the authorization credential. Custom
 resource calls keep their authorization token without reclassifying it as an identity token.
 
+An explicit repository-ID query with supplied access-only credentials carries
+that repository's partition metadata through the authorization interceptor.
+Named queries retain the discovery interceptor, including the name-first lookup
+and ID fallback of clone. Supplying an identity token keeps the discovery
+interceptor's identity-token precedence for ID queries too.
+
 ### Consequences
 
 - Good, because `lore repository clone <repository> --access-token <token>` and pushing from that instance work without a login, while Tier 2 login tokens and auth-service tokens keep their capabilities.
