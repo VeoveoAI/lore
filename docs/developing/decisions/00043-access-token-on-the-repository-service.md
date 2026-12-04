@@ -39,6 +39,12 @@ When the client has an identity token, it sends that token to the repository ser
 - `RepositoryList` delegates to the configured repository catalog, which decides what to return for the token.
 - `RepositoryCreate` and single-repository calls stay unchanged.
 
+The exchange keeps authentication and authorization credentials distinct. A supplied access token
+is not copied into the authentication result: the repository interceptor applies this fallback
+only when no identity token exists. When both credentials are supplied, the identity token remains
+the authentication credential and the access token remains the authorization credential. Custom
+resource calls keep their authorization token without reclassifying it as an identity token.
+
 ### Consequences
 
 - Good, because `lore repository clone <repository> --access-token <token>` and pushing from that instance work without a login, while Tier 2 login tokens and auth-service tokens keep their capabilities.

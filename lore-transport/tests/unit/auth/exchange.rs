@@ -45,10 +45,10 @@ async fn supplied_access_token_replaces_the_resource_exchange() {
     assert_eq!(token, "supplied-authz");
 }
 
-/// An access token on its own is the bearer for both discovery and repository
-/// calls, without reading an unrelated identity token from the store.
+/// A supplied access token authorizes repository calls without loading or inventing an
+/// authentication token. Repository discovery uses the native interceptor fallback.
 #[tokio::test]
-async fn access_token_alone_authenticates_discovery_and_authorizes_repository_calls() {
+async fn access_token_alone_authorizes_repository_calls_without_an_identity_token() {
     let repository: RepositoryId = "00112233445566778899aabbccddeeff"
         .parse()
         .expect("a valid repository id");
@@ -62,7 +62,7 @@ async fn access_token_alone_authenticates_discovery_and_authorizes_repository_ca
     )
     .await;
 
-    assert_eq!(authentication_token, "supplied-authz");
+    assert!(authentication_token.is_empty());
     assert_eq!(authorization_token, "supplied-authz");
     assert_eq!(identity, "alice");
 }
@@ -860,14 +860,14 @@ async fn opaque_access_token_authenticates_repository_discovery_without_exchange
         placeholder,
     )
     .await;
-    assert_eq!(authentication, placeholder);
+    assert!(authentication.is_empty());
     assert_eq!(authorization, placeholder);
     assert_eq!(identity, "factory");
     assert_eq!(stub.exchanges(), 0);
 }
 
 #[tokio::test]
-async fn opaque_access_token_authenticates_custom_resource_calls_without_exchange() {
+async fn opaque_access_token_authorizes_custom_resource_calls_without_exchange() {
     let stub = StubAuthentication::new(|_, _| panic!("supplied credentials must not be exchanged"));
     let endpoint = AuthEndpoint::new("stub-auth://resource.invalid".to_string(), stub.clone());
     let placeholder = "openshell:resolve:env:LORE_AUTH_TOKEN";
@@ -880,9 +880,51 @@ async fn opaque_access_token_authenticates_custom_resource_calls_without_exchang
         placeholder,
     )
     .await;
-    assert_eq!(authentication, placeholder);
+    assert!(authentication.is_empty());
     assert_eq!(authorization, placeholder);
     assert_eq!(identity, "factory");
+    assert_eq!(stub.exchanges(), 0);
+}
+
+/// An explicit identity is never replaced by an opaque access token, on discovery,
+/// repository-scoped requests or the custom-resource authorization path.
+#[tokio::test]
+async fn both_supplied_credentials_retain_their_distinct_roles() {
+    let stub = StubAuthentication::new(|_, _| panic!("supplied credentials must not be exchanged"));
+    let endpoint = AuthEndpoint::new("stub-auth://both.invalid".to_string(), stub.clone());
+    let access = "openshell:resolve:env:LORE_ACCESS_TOKEN";
+    let discovery = auth_exchange(
+        &endpoint,
+        "example.com",
+        "alice",
+        RepositoryId::default(),
+        AUTHN_ONE,
+        access,
+    )
+    .await;
+    let repository = auth_exchange(
+        &endpoint,
+        "example.com",
+        "alice",
+        a_repository(),
+        AUTHN_ONE,
+        access,
+    )
+    .await;
+    let resource = auth_exchange_custom_resource(
+        &endpoint,
+        "example.com",
+        "alice",
+        "custom-resource",
+        AUTHN_ONE,
+        access,
+    )
+    .await;
+    for (authentication, authorization, identity) in [discovery, repository, resource] {
+        assert_eq!(authentication, AUTHN_ONE);
+        assert_eq!(authorization, access);
+        assert_eq!(identity, "alice");
+    }
     assert_eq!(stub.exchanges(), 0);
 }
 

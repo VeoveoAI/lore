@@ -759,36 +759,37 @@ async fn auth_exchange_for_identity(
 ) -> ((String, String, String), Option<ExchangeError>) {
     let unresolved =
         |err: ExchangeError| ((String::new(), String::new(), String::new()), Some(err));
-    let stored_authentication = if !access_token.is_empty() {
-        StoredToken {
-            token: access_token.to_string(),
+    let stored_authentication = match token_store::load_stored_token(
+        &auth_endpoint.url,
+        identity,
+        tokens_only_for_recipient_domain(remote_domain.to_string()),
+        identity_token,
+        access_token,
+    )
+    .await
+    {
+        Ok(stored) => stored,
+        // A supplied access token authorizes on its own, so carry on without an
+        // authentication token: the repository service is sent the access token
+        // instead, any other service that needs an authentication token fails
+        // where it uses it, and the ones that only need authorization still work.
+        Err(_) if !access_token.is_empty() => StoredToken {
+            token: String::new(),
             receipt: TokenReceipt::default(),
+        },
+        Err(err) if err.is_token_not_found() => {
+            lore_debug!(
+                "Auth exchange failed, no authentication token stored for {identity} that may be sent to {remote_domain}"
+            );
+            return unresolved(ExchangeError::NotAuthenticated(
+                NotAuthenticated.chain_err_from(err, "loading the authentication token"),
+            ));
         }
-    } else {
-        match token_store::load_stored_token(
-            &auth_endpoint.url,
-            identity,
-            tokens_only_for_recipient_domain(remote_domain.to_string()),
-            identity_token,
-            access_token,
-        )
-        .await
-        {
-            Ok(stored) => stored,
-            Err(err) if err.is_token_not_found() => {
-                lore_debug!(
-                    "Auth exchange failed, no authentication token stored for {identity} that may be sent to {remote_domain}"
-                );
-                return unresolved(ExchangeError::NotAuthenticated(
-                    NotAuthenticated.chain_err_from(err, "loading the authentication token"),
-                ));
-            }
-            Err(err) => {
-                return unresolved(ExchangeError::internal_with_context(
-                    err,
-                    "loading the authentication token",
-                ));
-            }
+        Err(err) => {
+            return unresolved(ExchangeError::internal_with_context(
+                err,
+                "loading the authentication token",
+            ));
         }
     };
 
@@ -954,25 +955,18 @@ async fn auth_exchange_custom_resource_for_identity(
     identity_token: &str,
     access_token: &str,
 ) -> (String, String, String) {
-    let stored_authentication = if !access_token.is_empty() {
-        StoredToken {
-            token: access_token.to_string(),
-            receipt: TokenReceipt::default(),
-        }
-    } else {
-        token_store::load_stored_token(
-            &auth_endpoint.url,
-            identity,
-            tokens_only_for_recipient_domain(remote_domain.to_string()),
-            identity_token,
-            access_token,
-        )
-        .await
-        .unwrap_or(StoredToken {
-            token: String::new(),
-            receipt: TokenReceipt::default(),
-        })
-    };
+    let stored_authentication = token_store::load_stored_token(
+        &auth_endpoint.url,
+        identity,
+        tokens_only_for_recipient_domain(remote_domain.to_string()),
+        identity_token,
+        access_token,
+    )
+    .await
+    .unwrap_or(StoredToken {
+        token: String::new(),
+        receipt: TokenReceipt::default(),
+    });
 
     // A supplied access token authorizes on its own, so carry on without an
     // authentication token: the services that need one fail where they use it,
