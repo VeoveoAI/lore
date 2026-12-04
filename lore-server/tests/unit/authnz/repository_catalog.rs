@@ -633,7 +633,8 @@ async fn construction_agrees_with_selection() {
 
 #[tokio::test]
 async fn creation_registers_at_the_auth_service_the_catalog_lists_from() {
-    use lore_server::authnz::repository_registry::{RegistrySelection, select_repository_registry};
+    use lore_server::authnz::repository_registry::RegistrySelection;
+    use lore_server::authnz::repository_registry::select_repository_registry;
 
     const CATALOG: &str = "https://catalog.example.com";
     const USER_URL: &str = "https://users.example.com";

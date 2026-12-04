@@ -342,13 +342,13 @@ async fn serve_health_only<L: Listener<Addr = SocketAddr>>(
             listener.tap_io(|_| {}),
             app.into_make_service_with_connect_info::<SocketAddr>(),
         )
-            .with_graceful_shutdown(async move {
-                tokio::select! {
-                    _ = signal => {},
-                    _ = shutdown_cancellation.cancelled() => {},
-                }
-            })
-            .into_future();
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                _ = signal => {},
+                _ = shutdown_cancellation.cancelled() => {},
+            }
+        })
+        .into_future();
         tokio::pin!(server);
         let result = tokio::select! {
             result = &mut server => result,
@@ -381,8 +381,8 @@ async fn serve_app<L: Listener<Addr = SocketAddr>>(
             listener.tap_io(|_| {}),
             app.into_make_service_with_connect_info::<SocketAddr>(),
         )
-            .with_graceful_shutdown(signal)
-            .await
+        .with_graceful_shutdown(signal)
+        .await
     })
     .await??;
     Ok(())

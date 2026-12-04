@@ -47,7 +47,10 @@ pub fn select_repository_registry(
 ) -> RegistrySelection {
     // An empty `user_url` counts as unset, as it does for the client and the
     // catalog.
-    match (user_url.filter(|url| !url.is_empty()), auth_url.or(catalog_auth_url)) {
+    match (
+        user_url.filter(|url| !url.is_empty()),
+        auth_url.or(catalog_auth_url),
+    ) {
         (Some(user_url), _) => RegistrySelection::UserService(user_url.to_string()),
         (None, Some(auth_url)) => RegistrySelection::AuthService(auth_url.to_string()),
         (None, None) => RegistrySelection::Unregistered,

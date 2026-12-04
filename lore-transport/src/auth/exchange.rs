@@ -766,29 +766,29 @@ async fn auth_exchange_for_identity(
         }
     } else {
         match token_store::load_stored_token(
-        &auth_endpoint.url,
-        identity,
-        tokens_only_for_recipient_domain(remote_domain.to_string()),
-        identity_token,
-        access_token,
-    )
-    .await
-    {
-        Ok(stored) => stored,
-        Err(err) if err.is_token_not_found() => {
-            lore_debug!(
-                "Auth exchange failed, no authentication token stored for {identity} that may be sent to {remote_domain}"
-            );
-            return unresolved(ExchangeError::NotAuthenticated(
-                NotAuthenticated.chain_err_from(err, "loading the authentication token"),
-            ));
-        }
-        Err(err) => {
-            return unresolved(ExchangeError::internal_with_context(
-                err,
-                "loading the authentication token",
-            ));
-        }
+            &auth_endpoint.url,
+            identity,
+            tokens_only_for_recipient_domain(remote_domain.to_string()),
+            identity_token,
+            access_token,
+        )
+        .await
+        {
+            Ok(stored) => stored,
+            Err(err) if err.is_token_not_found() => {
+                lore_debug!(
+                    "Auth exchange failed, no authentication token stored for {identity} that may be sent to {remote_domain}"
+                );
+                return unresolved(ExchangeError::NotAuthenticated(
+                    NotAuthenticated.chain_err_from(err, "loading the authentication token"),
+                ));
+            }
+            Err(err) => {
+                return unresolved(ExchangeError::internal_with_context(
+                    err,
+                    "loading the authentication token",
+                ));
+            }
         }
     };
 
@@ -961,17 +961,17 @@ async fn auth_exchange_custom_resource_for_identity(
         }
     } else {
         token_store::load_stored_token(
-        &auth_endpoint.url,
-        identity,
-        tokens_only_for_recipient_domain(remote_domain.to_string()),
-        identity_token,
-        access_token,
-    )
-    .await
-    .unwrap_or(StoredToken {
-        token: String::new(),
-        receipt: TokenReceipt::default(),
-    })
+            &auth_endpoint.url,
+            identity,
+            tokens_only_for_recipient_domain(remote_domain.to_string()),
+            identity_token,
+            access_token,
+        )
+        .await
+        .unwrap_or(StoredToken {
+            token: String::new(),
+            receipt: TokenReceipt::default(),
+        })
     };
 
     // A supplied access token authorizes on its own, so carry on without an

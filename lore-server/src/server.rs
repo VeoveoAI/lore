@@ -978,7 +978,9 @@ pub async fn open_operator_stores(
 ) -> Result<(Arc<dyn ImmutableStore>, Arc<dyn MutableStore>)> {
     let mut registry = PluginRegistry::new();
     plugins::register_all_plugins(&mut registry);
-    let immutable = configure_immutable_store_via_plugin(&registry, settings, None).await?.store;
+    let immutable = configure_immutable_store_via_plugin(&registry, settings, None)
+        .await?
+        .store;
     let mutable =
         configure_mutable_store_via_plugin(&registry, settings, immutable.clone()).await?;
     Ok((immutable, mutable))
