@@ -86,24 +86,21 @@ pub async fn open_store(config: &toml::Value) -> Result<Arc<S3PostgresStore>, Pl
                 message: error.to_string(),
             })
         })?;
-    let s3 = Box::pin(
-        AwsClientBuilder::builder()
-            .with_http_settings(&HttpClientSettings::default())
-            .maybe_endpoint(config.s3_endpoint_url)
-            .maybe_region(config.s3_region)
-            .build_config(),
-    )
-    .await
-    .s3_with_path_style(config.s3_force_path_style)
-    .ensure_bucket(&config.s3_bucket)
-    .build()
-    .await
-    .map_err(|_error| {
-        PluginError::from(PluginInitError {
-            plugin_name: NAME.into(),
-            message: "Cannot open the configured S3 bucket".into(),
-        })
-    })?;
+    let s3 = AwsClientBuilder::builder()
+        .with_http_settings(&HttpClientSettings::default())
+        .maybe_endpoint(config.s3_endpoint_url)
+        .maybe_region(config.s3_region)
+        .build_config()
+        .s3_with_path_style(config.s3_force_path_style)
+        .ensure_bucket(&config.s3_bucket)
+        .build()
+        .await
+        .map_err(|_error| {
+            PluginError::from(PluginInitError {
+                plugin_name: NAME.into(),
+                message: "Cannot open the configured S3 bucket".into(),
+            })
+        })?;
     S3PostgresStore::new(database, s3, config.s3_bucket)
         .await
         .map_err(|error| {

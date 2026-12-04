@@ -225,3 +225,80 @@ async fn plain_and_tls_listeners_preserve_the_native_peer_address() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn handshake_capacity_refuses_excess_and_recovers_after_disconnect() {
+    use lore_server::http::tls::TlsListener;
+    use tokio::net::TcpStream;
+    use tokio::sync::Semaphore;
+    use tokio_rustls::TlsConnector;
+
+    LORE_CONTEXT
+        .scope(Arc::new(()), async {
+            let dir = TempDir::new("http-handshake-capacity-");
+            let (certificate, _pem) = write_certificate(dir.path());
+            let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = socket.local_addr().unwrap();
+            let permits = Arc::new(Semaphore::new(2));
+            let listener = TlsListener::with_handshakes(
+                socket,
+                lore_server::http::tls::server_config(&certificate).unwrap(),
+                permits.clone(),
+            )
+            .unwrap();
+            let mut roots = rustls::RootCertStore::empty();
+            for cert in lore_transport::tls::load_certs(&certificate.cert_file).unwrap() {
+                roots.add(cert).unwrap();
+            }
+            let client = TlsConnector::from(Arc::new(
+                rustls::ClientConfig::builder_with_provider(Arc::new(
+                    rustls::crypto::ring::default_provider(),
+                ))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+            ));
+            let first = TcpStream::connect(address).await.unwrap();
+            let second = TcpStream::connect(address).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while permits.available_permits() != 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+
+            // Two pending handshakes occupy the bound; a third is refused, not spawned.
+            let overflow = TcpStream::connect(address).await.unwrap();
+            let refused = tokio::time::timeout(
+                Duration::from_secs(5),
+                client.connect("localhost".try_into().unwrap(), overflow),
+            )
+            .await
+            .expect("overflow admission must finish without waiting for a handshake timeout");
+            assert!(refused.is_err());
+            assert_eq!(permits.available_permits(), 0);
+
+            drop(first);
+            drop(second);
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while permits.available_permits() != 2 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            let recovered = TcpStream::connect(address).await.unwrap();
+            let connected = tokio::time::timeout(
+                Duration::from_secs(5),
+                client.connect("localhost".try_into().unwrap(), recovered),
+            )
+            .await
+            .unwrap()
+            .expect("a disconnected client releases admission for a valid TLS handshake");
+            drop(connected);
+            drop(listener);
+        })
+        .await;
+}

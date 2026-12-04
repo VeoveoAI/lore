@@ -19,6 +19,8 @@ use lore_transport::tls::load_private_key;
 use rustls::ServerConfig;
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
+use tokio::sync::OwnedSemaphorePermit;
+use tokio::sync::Semaphore;
 use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
@@ -29,6 +31,8 @@ use crate::tls::CertificateSettings;
 
 /// How long a client may take to finish its handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Connections beyond this many unfinished handshake tasks are closed before spawning.
+const MAX_HANDSHAKES: usize = 64;
 /// How many finished handshakes may wait for the server to take them.
 const READY_CONNECTIONS: usize = 64;
 /// How long to wait before accepting again after a failed accept, such as running out of
@@ -54,7 +58,7 @@ pub fn server_config(settings: &CertificateSettings) -> Result<Arc<ServerConfig>
 }
 
 /// A listener that hands axum connections whose TLS handshake has finished. Handshakes run on
-/// their own tasks, so a slow client holds up nobody else.
+/// bounded tasks, with excess connections closed before spawning.
 pub struct TlsListener {
     ready: mpsc::Receiver<(TlsStream<TcpStream>, SocketAddr)>,
     local_addr: SocketAddr,
@@ -62,9 +66,23 @@ pub struct TlsListener {
 
 impl TlsListener {
     pub fn new(listener: TcpListener, config: Arc<ServerConfig>) -> io::Result<Self> {
+        Self::with_handshakes(listener, config, Arc::new(Semaphore::new(MAX_HANDSHAKES)))
+    }
+
+    #[lore_macro::test_pub]
+    fn with_handshakes(
+        listener: TcpListener,
+        config: Arc<ServerConfig>,
+        handshakes: Arc<Semaphore>,
+    ) -> io::Result<Self> {
         let local_addr = listener.local_addr()?;
         let (sender, ready) = mpsc::channel(READY_CONNECTIONS);
-        lore_spawn_net!(accept(listener, TlsAcceptor::from(config), sender));
+        lore_spawn_net!(accept(
+            listener,
+            TlsAcceptor::from(config),
+            sender,
+            handshakes
+        ));
         Ok(Self { ready, local_addr })
     }
 }
@@ -74,23 +92,17 @@ async fn accept(
     listener: TcpListener,
     acceptor: TlsAcceptor,
     sender: mpsc::Sender<(TlsStream<TcpStream>, SocketAddr)>,
+    handshakes: Arc<Semaphore>,
 ) {
     loop {
         tokio::select! {
             () = sender.closed() => return,
             accepted = listener.accept() => match accepted {
                 Ok((stream, peer)) => {
-                    let acceptor = acceptor.clone();
-                    let sender = sender.clone();
-                    lore_spawn_net!(async move {
-                        match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
-                            Ok(Ok(stream)) => {
-                                let _ = sender.send((stream, peer)).await;
-                            }
-                            Ok(Err(err)) => debug!(%peer, %err, "HTTP TLS handshake failed"),
-                            Err(_elapsed) => debug!(%peer, "HTTP TLS handshake timed out"),
-                        }
-                    });
+                    let Ok(permit) = Arc::clone(&handshakes).try_acquire_owned() else {
+                        continue;
+                    };
+                    lore_spawn_net!(handshake(acceptor.clone(), stream, peer, sender.clone(), permit));
                 }
                 Err(err) => {
                     warn!(%err, "HTTP accept failed");
@@ -98,6 +110,26 @@ async fn accept(
                 }
             },
         }
+    }
+}
+
+/// Holds admission through the handshake and delivery to the bounded ready queue.
+async fn handshake(
+    acceptor: TlsAcceptor,
+    stream: TcpStream,
+    peer: SocketAddr,
+    sender: mpsc::Sender<(TlsStream<TcpStream>, SocketAddr)>,
+    _permit: OwnedSemaphorePermit,
+) {
+    tokio::select! {
+        () = sender.closed() => {},
+        result = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)) => match result {
+            Ok(Ok(stream)) => {
+                let _ = sender.send((stream, peer)).await;
+            }
+            Ok(Err(err)) => debug!(%peer, %err, "HTTP TLS handshake failed"),
+            Err(_elapsed) => debug!(%peer, "HTTP TLS handshake timed out"),
+        },
     }
 }
 
