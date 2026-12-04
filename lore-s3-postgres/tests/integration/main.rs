@@ -53,7 +53,6 @@ async fn s3(bucket: &str) -> lore_aws::s3::S3 {
         .maybe_endpoint(Some(required("LORE_S3_POSTGRES_TEST_ENDPOINT")))
         .maybe_region(Some("us-east-1".into()))
         .build_config()
-        .await
         .s3_with_path_style(true)
         .ensure_bucket(bucket)
         .build()
