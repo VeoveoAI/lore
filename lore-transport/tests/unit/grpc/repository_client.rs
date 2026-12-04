@@ -391,6 +391,12 @@ async fn access_only_id_queries_select_their_partition_without_changing_discover
         granted
     );
 
+    assert_eq!(
+        connection.authorization_count(),
+        1,
+        "ID queries retain only discovery auth"
+    );
+
     let both = Arc::new(SuppliedCredentials::new(AUTHN_ONE, access));
     let discovery = repository_client(connection, &endpoint, "alice", &both)
         .await

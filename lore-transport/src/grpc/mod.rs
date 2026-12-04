@@ -330,8 +330,8 @@ pub fn inject_authorization(
     Ok(())
 }
 
-pub fn inject_repository(
-    request: &mut tonic::Request<()>,
+pub fn inject_repository<T>(
+    request: &mut tonic::Request<T>,
     repository: RepositoryId,
 ) -> Result<(), tonic::Status> {
     if repository.is_zero() {
@@ -507,6 +507,12 @@ impl GRPCConnection {
 
     pub fn channel(&self) -> Channel {
         self.channel.read().clone()
+    }
+
+    /// The authorizations this connection retains, for tests of request dispatch.
+    #[cfg(feature = "test-util")]
+    pub fn authorization_count(&self) -> usize {
+        self.auth.len()
     }
 
     pub async fn repository_authz(
@@ -1793,16 +1799,9 @@ impl Repository for GRPCRepository {
         with_reconnect(
             &self.connection,
             || async {
-                if let Some(repository) = id.filter(|id| !id.is_zero())
-                    && self.credentials.has_only_access_token()
-                {
-                    self.authorized_client(repository)
-                        .await
-                        .query(id, name)
-                        .await
-                } else {
-                    self.client.read().await.query(id, name).await
-                }
+                let scope_to_id =
+                    id.is_some_and(|id| !id.is_zero()) && self.credentials.has_only_access_token();
+                self.client.read().await.query(id, name, scope_to_id).await
             },
             |reconnect_id| self.reconnect(reconnect_id),
         )

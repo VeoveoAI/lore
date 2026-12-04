@@ -21,6 +21,7 @@ use super::GRPCAuthRef;
 use super::grpc_retry;
 use super::handle_error;
 use super::handle_error_as;
+use super::inject_repository;
 use crate::error::ProtocolError;
 use crate::error::RepositoryRenameError;
 use crate::error::ScopeRequestError;
@@ -152,6 +153,7 @@ impl<I: Interceptor + Clone + Send + Sync + 'static> RepositoryService<I> {
         &self,
         id: Option<RepositoryId>,
         name: Option<&str>,
+        scope_to_id: bool,
     ) -> Result<RepositoryData, ProtocolError> {
         if id.is_none() && name.is_none() {
             return Err(ProtocolError::internal(
@@ -168,7 +170,11 @@ impl<I: Interceptor + Clone + Send + Sync + 'static> RepositoryService<I> {
                     name.unwrap_or_default().to_string(),
                 )
             };
-            let request = repository_v1::RepositoryGetRequest { query: Some(query) };
+            let mut request =
+                tonic::Request::new(repository_v1::RepositoryGetRequest { query: Some(query) });
+            if scope_to_id && let Some(repository) = id {
+                inject_repository(&mut request, repository)?;
+            }
 
             let mut client = self.client.clone();
 

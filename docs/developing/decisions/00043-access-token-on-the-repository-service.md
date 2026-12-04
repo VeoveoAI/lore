@@ -46,7 +46,8 @@ the authentication credential and the access token remains the authorization cre
 resource calls keep their authorization token without reclassifying it as an identity token.
 
 An explicit repository-ID query with supplied access-only credentials carries
-that repository's partition metadata through the authorization interceptor.
+that repository's partition metadata on the discovery request, reusing its
+existing credential and refresh lifecycle.
 Named queries retain the discovery interceptor, including the name-first lookup
 and ID fallback of clone. Supplying an identity token keeps the discovery
 interceptor's identity-token precedence for ID queries too.
