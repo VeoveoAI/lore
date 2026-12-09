@@ -18,7 +18,6 @@ use quinn::EndpointConfig;
 use quinn::ServerConfig;
 use quinn::VarInt;
 use quinn::crypto::rustls::HandshakeData;
-use quinn::crypto::rustls::QuicServerConfig;
 use quinn_proto::ConnectionIdGenerator;
 use quinn_proto::HashedConnectionIdGenerator;
 use quinn_proto::InvalidCid;
@@ -91,9 +90,9 @@ impl QuinnServer {
         }
 
         let endpoint_config = EndpointConfig::default();
-        let mut server_config = ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(
-            crypto_config(&settings)?,
-        )?));
+        let mut server_config = ServerConfig::with_crypto(Arc::new(
+            lore_transport::tls::quic_server_config(Arc::new(crypto_config(&settings)?))?,
+        ));
 
         if let Some(transport_config) = Arc::get_mut(&mut server_config.transport) {
             transport_config.max_concurrent_uni_streams(0_u8.into());

@@ -40,7 +40,7 @@ fn remove_trust_store() {
 #[test]
 fn an_empty_trust_store_falls_back_to_the_bundled_roots() {
     Endpoint::from_static("https://lore.example.com")
-        .tls_config(grpc_client_tls_config())
+        .tls_config(grpc_client_tls_config().expect("the TLS profile installs"))
         .expect("gRPC TLS configures without OS certificates");
 
     assert_eq!(client_root_store().roots, TLS_SERVER_ROOTS.to_vec());

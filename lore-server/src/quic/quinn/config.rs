@@ -292,10 +292,10 @@ pub(crate) fn crypto_config(config: &QuinnConfig) -> anyhow::Result<rustls::Serv
 
     let private_key = tls::load_private_key(&config.pkey_file)?;
 
-    let mut server_config =
-        rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-            .with_client_cert_verifier(config.client_cert_verifier.clone())
-            .with_single_cert(certs, private_key)?;
+    let mut server_config = rustls::ServerConfig::builder_with_provider(Arc::new(tls::provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_client_cert_verifier(config.client_cert_verifier.clone())
+        .with_single_cert(certs, private_key)?;
 
     server_config.alpn_protocols = config
         .alpns

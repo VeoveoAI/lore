@@ -1524,15 +1524,11 @@ mod under_the_servers_layers {
     use std::time::SystemTime;
     use std::time::UNIX_EPOCH;
 
-    use jsonwebtoken::Algorithm;
-    use jsonwebtoken::DecodingKey;
-    use jsonwebtoken::EncodingKey;
-    use jsonwebtoken::Header;
-    use jsonwebtoken::encode;
     use lore_proto::lore::thin_client::v1::thin_client_service_client::ThinClientServiceClient;
     use lore_proto::lore::thin_client::v1::thin_client_service_server::ThinClientServiceServer;
     use lore_server::auth::jwk::JWKService;
     use lore_server::auth::jwk::JWKServiceError;
+    use lore_server::auth::jwk::VerificationKey;
     use lore_server::auth::jwt::AuthorizationToken;
     use lore_server::auth::jwt::JwtVerifier;
     use lore_server::auth::jwt::ResourcePermission;
@@ -1548,15 +1544,18 @@ mod under_the_servers_layers {
     use tower::Layer;
 
     use super::*;
+    use crate::test_keys;
+
+    const SIGNING_KEY: &str = "test-key";
 
     mockall::mock! {
         KeySource {}
 
         #[async_trait::async_trait]
         impl JWKService for KeySource {
-            async fn get_key(&self, kid: &str) -> Result<(DecodingKey, Algorithm), JWKServiceError>;
-            fn get_cached_key(&self, kid: &str) -> Option<(DecodingKey, Algorithm)>;
-            async fn refresh_key(&self, kid: &str) -> Result<Option<(DecodingKey, Algorithm)>, JWKServiceError>;
+            async fn get_key(&self, kid: &str) -> Result<VerificationKey, JWKServiceError>;
+            fn get_cached_key(&self, kid: &str) -> Option<VerificationKey>;
+            async fn refresh_key(&self, kid: &str) -> Result<Option<VerificationKey>, JWKServiceError>;
         }
     }
 
@@ -1578,12 +1577,7 @@ mod under_the_servers_layers {
             }),
             ..Default::default()
         };
-        let header = Header {
-            kid: Some("a_kid".to_owned()),
-            alg: Algorithm::HS256,
-            ..Default::default()
-        };
-        encode(&header, &claims, &EncodingKey::from_secret(b"test-secret")).unwrap()
+        test_keys::ml_dsa(SIGNING_KEY).sign(&claims)
     }
 
     fn named(
@@ -1640,9 +1634,9 @@ mod under_the_servers_layers {
                 ));
             let mut keys = MockKeySource::new();
             keys.expect_get_cached_key()
-                .returning(|_| Some((DecodingKey::from_secret(b"test-secret"), Algorithm::HS256)));
+                .returning(|_| Some(test_keys::ml_dsa(SIGNING_KEY).verification_key()));
             keys.expect_get_key()
-                .returning(|_| Ok((DecodingKey::from_secret(b"test-secret"), Algorithm::HS256)));
+                .returning(|_| Ok(test_keys::ml_dsa(SIGNING_KEY).verification_key()));
             keys.expect_refresh_key().returning(|_| Ok(None));
             let verifier = JwtVerifier {
                 jwk_service: Arc::new(keys),

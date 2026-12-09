@@ -23,6 +23,8 @@ use lore_base::types::RepositoryId;
 use tokio_util::task::AbortOnDropHandle;
 
 use crate::error::ProtocolError;
+use crate::tls;
+use crate::tls::TlsProfileError;
 use crate::traits::Authentication;
 use crate::types::AuthSession;
 use crate::types::AuthSessionPoll;
@@ -56,17 +58,29 @@ pub fn body_excerpt(body: &str) -> String {
     }
 }
 
-/// One pooled client for every request to an identity provider.
+/// Why the client for identity providers could not be built.
+#[derive(Debug, thiserror::Error)]
+pub enum HttpClientError {
+    #[error(transparent)]
+    TlsProfile(#[from] TlsProfileError),
+    #[error(transparent)]
+    Build(#[from] reqwest::Error),
+}
+
+/// One pooled client for every request to an identity provider. reqwest builds its TLS
+/// configuration from the process's provider, so the client is built only where that is the
+/// TLS profile, installed here if no provider is.
 ///
 /// Redirects are followed only within the origin of the request that started them. The
 /// scheme is part of the origin, so a redirect can neither move the request to another
 /// host nor downgrade it to plain http. A cross-origin redirect is returned to the caller
 /// as the 3xx response.
-fn http_client() -> Result<&'static reqwest::Client, reqwest::Error> {
+fn http_client() -> Result<&'static reqwest::Client, HttpClientError> {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     if let Some(client) = CLIENT.get() {
         return Ok(client);
     }
+    tls::install()?;
     let client = reqwest::Client::builder()
         .use_rustls_tls()
         .tls_built_in_webpki_certs(true)

@@ -48,8 +48,6 @@ external-default-features = "allow"
 deny = [
     { crate = "openssl-sys", reason = "requires flaky native build and library, use rustls instead" },
     { crate = "openssl", reason = "requires flaky native build and library, use rustls instead" },
-    { crate = "aws-lc-rs", reason = "pulls in aws-lc-sys, use ring instead" },
-    { crate = "aws-lc-sys", reason = "requires cmake and nasm and other unwanted dependencies on Windows, use ring instead" },
 ]
 
 [[bans.features]]
@@ -64,3 +62,5 @@ reason = "Tokio tracing increases future sizes and results in large increase in 
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# veoveo-jose, which verifies ML-DSA-87 tokens, is taken from its repository at a pinned revision.
+allow-git = ["https://github.com/VeoveoAI/veoveo-core"]

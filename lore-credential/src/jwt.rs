@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
-use jsonwebtoken::TokenData;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use lore_base::lore_debug;
 use lore_error_set::prelude::*;
 use serde::Deserialize;
@@ -196,37 +197,39 @@ pub fn identity_from_token(token: &str) -> String {
     user_info_from_token(token.to_string()).map_or_default(|info| info.id)
 }
 
+/// Why the claims of a token could not be read.
+#[derive(Debug, thiserror::Error)]
+pub enum TokenDecodeError {
+    #[error("the token is not a compact JWT")]
+    NotCompact,
+    #[error("the token's claims are not base64url: {0}")]
+    Encoding(#[from] base64::DecodeError),
+    #[error("the token's claims are not a JSON object of the expected shape: {0}")]
+    Claims(#[from] serde_json::Error),
+}
+
 /// The claims Lore reads from `token`, decoded without verifying its signature.
 /// A token without `exp` fails to decode.
-pub fn insecure_decode_token(
-    token: &str,
-) -> Result<TokenData<JWTUserInfo>, jsonwebtoken::errors::Error> {
-    insecure_decode(token, true)
+pub fn insecure_decode_token(token: &str) -> Result<JWTUserInfo, TokenDecodeError> {
+    Ok(serde_json::from_value(insecure_decode_claims(token)?)?)
 }
 
 /// Every claim of `token`, decoded without verifying its signature. Unlike
 /// [`insecure_decode_token`], a token without `exp` decodes.
-pub fn insecure_decode_claims(
-    token: &str,
-) -> Result<serde_json::Value, jsonwebtoken::errors::Error> {
-    insecure_decode(token, false).map(|data| data.claims)
-}
-
-fn insecure_decode<T: serde::de::DeserializeOwned>(
-    token: &str,
-    require_exp: bool,
-) -> Result<TokenData<T>, jsonwebtoken::errors::Error> {
-    let header = jsonwebtoken::decode_header(token)?;
-    let key = jsonwebtoken::DecodingKey::from_secret(&[]);
-    let mut validation = jsonwebtoken::Validation::new(header.alg);
-    validation.insecure_disable_signature_validation();
-    validation.validate_aud = false;
-    validation.validate_exp = false;
-    validation.validate_nbf = false;
-    if !require_exp {
-        validation.required_spec_claims.clear();
-    }
-    jsonwebtoken::decode::<T>(token, &key, &validation)
+///
+/// The token is read with base64url and serde rather than `jsonwebtoken`, whose `Algorithm`
+/// cannot name every algorithm a token is signed with, ML-DSA-87 among them: its header is not
+/// read at all.
+pub fn insecure_decode_claims(token: &str) -> Result<serde_json::Value, TokenDecodeError> {
+    let mut parts = token.split('.');
+    let (Some(_header), Some(claims), Some(_signature), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(TokenDecodeError::NotCompact);
+    };
+    let claims = URL_SAFE_NO_PAD.decode(claims)?;
+    let claims: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(&claims)?;
+    Ok(serde_json::Value::Object(claims))
 }
 
 /// The `iss` and `aud` of an [`unsigned_identity_token`].
@@ -263,25 +266,22 @@ pub fn unsigned_identity_token(identity: &str) -> Result<String, jsonwebtoken::e
 /// The user a token names. `None` when the token is not a JWT with the standard claims, or
 /// names no identity (see [`JWTUserInfo::identity`]).
 pub fn user_info_from_token(token: String) -> Option<UserInfo> {
-    let Ok(token_data) = insecure_decode_token(&token) else {
+    let Ok(claims) = insecure_decode_token(&token) else {
         return None;
     };
-    let id = token_data.claims.identity()?.to_string();
+    let id = claims.identity()?.to_string();
     Some(UserInfo {
         id,
-        name: token_data.claims.name.clone().unwrap_or_default(),
+        name: claims.name.clone().unwrap_or_default(),
         token,
-        preferred_username: token_data.claims.preferred_username.unwrap_or_default(),
-        is_service_account: token_data.claims.is_service_account.unwrap_or_default(),
-        issued_at: token_data
-            .claims
-            .issued_at
-            .map(|iat| iat.saturating_mul(1000)),
+        preferred_username: claims.preferred_username.unwrap_or_default(),
+        is_service_account: claims.is_service_account.unwrap_or_default(),
+        issued_at: claims.issued_at.map(|iat| iat.saturating_mul(1000)),
         received_at: None,
         lifetime_ms: None,
         // JWT has number of seconds since UNIX epoch in UTC - we want milliseconds like
         // all other timestamps in Lore, also in UTC
-        expires: token_data.claims.expires.saturating_mul(1000),
+        expires: claims.expires.saturating_mul(1000),
     })
 }
 

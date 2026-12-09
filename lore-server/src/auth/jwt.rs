@@ -6,10 +6,10 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use jsonwebtoken::DecodingKey;
+use jsonwebtoken::Algorithm;
 use jsonwebtoken::Validation;
 use jsonwebtoken::decode;
-use jsonwebtoken::decode_header;
+use jsonwebtoken::errors::ErrorKind;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_with::OneOrMany;
@@ -20,9 +20,11 @@ use tracing::debug;
 use tracing::warn;
 
 use super::jwk::JWKServiceError;
+use crate::auth::jwk::ACCEPTED_CLASSICAL_ALGORITHMS;
 use crate::auth::jwk::JWKService;
 use crate::auth::jwk::JWKServiceSettings;
 use crate::auth::jwk::JwkServiceImpl;
+use crate::auth::jwk::VerificationKey;
 use crate::authnz::repository_authorizer::Action;
 use crate::settings::AuthSettings;
 
@@ -215,6 +217,8 @@ impl AuthorizationToken {
     }
 }
 
+/// Why a token is refused. A token fails validation with the same [`ErrorKind`] whichever
+/// algorithm family signed it.
 #[derive(Debug, Error)]
 pub enum JwtVerifierError {
     #[error("JWT header does not contain a kid")]
@@ -290,6 +294,195 @@ fn normalize_typ(typ: &str) -> String {
     typ.strip_prefix("application/").unwrap_or(&typ).to_string()
 }
 
+/// The JOSE header members read before a token is verified, whatever its algorithm: its
+/// algorithm, the key it names and its type.
+///
+/// Read with base64url and serde rather than `jsonwebtoken`, whose `Algorithm` has no
+/// ML-DSA-87, so that every token is refused or routed by the same reading.
+#[derive(Debug, Deserialize)]
+struct TokenHeader {
+    alg: String,
+    kid: Option<String>,
+    typ: Option<String>,
+}
+
+impl TokenHeader {
+    /// The header of `token`, read without checking anything about the token. A token whose
+    /// header does not decode is `InvalidToken`, as `jsonwebtoken` reads it.
+    fn read(token: &str) -> Result<Self, JwtVerifierError> {
+        token
+            .split_once('.')
+            .and_then(|(header, _)| URL_SAFE_NO_PAD.decode(header).ok())
+            .and_then(|header| serde_json::from_slice(&header).ok())
+            .ok_or_else(|| JwtVerifierError::ValidationFailed(ErrorKind::InvalidToken.into()))
+    }
+
+    /// Refuses an algorithm no key this server holds could verify, before any key is looked up:
+    /// HMAC, ES256, `EdDSA` and `none` among them. Answers `InvalidAlgorithm`, as `jsonwebtoken`
+    /// does for an algorithm its validation does not list.
+    fn check_algorithm(&self) -> Result<(), JwtVerifierError> {
+        let accepted = self.alg == veoveo_jose::ALGORITHM
+            || self
+                .alg
+                .parse::<Algorithm>()
+                .is_ok_and(|algorithm| ACCEPTED_CLASSICAL_ALGORITHMS.contains(&algorithm));
+        if accepted {
+            return Ok(());
+        }
+        warn!(alg = %self.alg, "Rejecting token: its algorithm is not accepted");
+        Err(JwtVerifierError::ValidationFailed(
+            ErrorKind::InvalidAlgorithm.into(),
+        ))
+    }
+}
+
+/// Verifies an ML-DSA-87 `token` with `key` and checks its claims as `jsonwebtoken::decode`
+/// checks a classical token's: the claims decode as an [`AuthorizationToken`], then the
+/// registered claims are checked against `validation` ([`check_registered_claims`]).
+fn verify_ml_dsa(
+    token: &str,
+    key: &veoveo_jose::VerifyingKey,
+    validation: &Validation,
+) -> Result<AuthorizationToken, jsonwebtoken::errors::Error> {
+    let jws = veoveo_jose::Jws::parse(token).map_err(jose_error)?;
+    let payload: serde_json::Value = serde_json::from_slice(&jws.verify(key).map_err(jose_error)?)?;
+    let claims = AuthorizationToken::deserialize(&payload)?;
+    let registered = payload.as_object().ok_or(ErrorKind::InvalidToken)?;
+    check_registered_claims(registered, validation)?;
+    Ok(claims)
+}
+
+/// The `jsonwebtoken` error for a failure of `veoveo_jose`, so that a token signed with either
+/// family fails with the same kind. A signature that does not verify, or a key that is not the
+/// one the header names, is `InvalidSignature`: either can be a key rotated under its id.
+fn jose_error(error: veoveo_jose::JoseError) -> jsonwebtoken::errors::Error {
+    debug!(%error, "ML-DSA-87 token refused");
+    match error {
+        veoveo_jose::JoseError::Signature | veoveo_jose::JoseError::KeyMismatch => {
+            ErrorKind::InvalidSignature.into()
+        }
+        _ => ErrorKind::InvalidToken.into(),
+    }
+}
+
+/// A registered claim as `jsonwebtoken` reads it for validation: absent (or `null`), of the
+/// expected shape, or present in another shape.
+enum Claim<T> {
+    Absent,
+    Parsed(T),
+    Malformed,
+}
+
+impl<'a, T> Claim<T> {
+    fn read(
+        claims: &'a serde_json::Map<String, serde_json::Value>,
+        name: &str,
+        parse: impl FnOnce(&'a serde_json::Value) -> Option<T>,
+    ) -> Self {
+        match claims.get(name) {
+            None | Some(serde_json::Value::Null) => Claim::Absent,
+            Some(value) => parse(value).map_or(Claim::Malformed, Claim::Parsed),
+        }
+    }
+}
+
+/// A `NumericDate` as `jsonwebtoken` reads one: an unsigned integer, or a finite non-negative
+/// number rounded to one.
+fn numeric_date(value: &serde_json::Value) -> Option<u64> {
+    value.as_u64().or_else(|| {
+        let seconds = value.as_f64()?;
+        (seconds.is_finite() && seconds >= 0.0 && seconds < u64::MAX as f64)
+            .then(|| seconds.round() as u64)
+    })
+}
+
+/// A string, or an array of strings, as `jsonwebtoken` reads `iss` and `aud`.
+fn strings(value: &serde_json::Value) -> Option<Vec<&str>> {
+    match value {
+        serde_json::Value::String(single) => Some(vec![single.as_str()]),
+        serde_json::Value::Array(many) => many.iter().map(serde_json::Value::as_str).collect(),
+        _ => None,
+    }
+}
+
+/// Checks the registered claims of a verified ML-DSA-87 token against `validation` by the rules
+/// `jsonwebtoken` checks a classical token's by, in the same order and with the same errors:
+/// required claims, then `exp` and `nbf` with its leeway, then `sub`, `iss` and `aud`.
+fn check_registered_claims(
+    claims: &serde_json::Map<String, serde_json::Value>,
+    validation: &Validation,
+) -> Result<(), jsonwebtoken::errors::Error> {
+    let exp = Claim::read(claims, "exp", numeric_date);
+    let nbf = Claim::read(claims, "nbf", numeric_date);
+    let sub = Claim::read(claims, "sub", serde_json::Value::as_str);
+    let iss = Claim::read(claims, "iss", strings);
+    let aud = Claim::read(claims, "aud", strings);
+
+    for required in &validation.required_spec_claims {
+        let present = match required.as_str() {
+            "exp" => matches!(exp, Claim::Parsed(_)),
+            "nbf" => matches!(nbf, Claim::Parsed(_)),
+            "sub" => matches!(sub, Claim::Parsed(_)),
+            "iss" => matches!(iss, Claim::Parsed(_)),
+            "aud" => matches!(aud, Claim::Parsed(_)),
+            _ => continue,
+        };
+        if !present {
+            return Err(ErrorKind::MissingRequiredClaim(required.clone()).into());
+        }
+    }
+
+    if validation.validate_exp || validation.validate_nbf {
+        let now = jsonwebtoken::get_current_timestamp();
+        if validation.validate_exp && matches!(exp, Claim::Malformed) {
+            return Err(ErrorKind::InvalidClaimFormat("exp".to_string()).into());
+        }
+        if validation.validate_nbf && matches!(nbf, Claim::Malformed) {
+            return Err(ErrorKind::InvalidClaimFormat("nbf".to_string()).into());
+        }
+        if let Claim::Parsed(exp) = exp {
+            if exp < validation.reject_tokens_expiring_in_less_than {
+                return Err(ErrorKind::InvalidToken.into());
+            }
+            if validation.validate_exp
+                && exp - validation.reject_tokens_expiring_in_less_than
+                    < now.saturating_sub(validation.leeway)
+            {
+                return Err(ErrorKind::ExpiredSignature.into());
+            }
+        }
+        if let Claim::Parsed(nbf) = nbf
+            && validation.validate_nbf
+            && nbf > now.saturating_add(validation.leeway)
+        {
+            return Err(ErrorKind::ImmatureSignature.into());
+        }
+    }
+
+    if let (Claim::Parsed(sub), Some(expected)) = (&sub, validation.sub.as_deref())
+        && *sub != expected
+    {
+        return Err(ErrorKind::InvalidSubject.into());
+    }
+
+    if let (Claim::Parsed(iss), Some(accepted)) = (&iss, validation.iss.as_ref())
+        && !iss.iter().any(|iss| accepted.contains(*iss))
+    {
+        return Err(ErrorKind::InvalidIssuer.into());
+    }
+
+    if !validation.validate_aud {
+        return Ok(());
+    }
+    match (&aud, validation.aud.as_ref()) {
+        (Claim::Parsed(_), None) => Err(ErrorKind::InvalidAudience.into()),
+        (Claim::Parsed(aud), Some(accepted)) if !aud.iter().any(|aud| accepted.contains(*aud)) => {
+            Err(ErrorKind::InvalidAudience.into())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Whether a verification failure could be the signing key's fault rather than the token's.
 ///
 /// A key rotated under an unchanged key id presents exactly this way, and it is the only
@@ -337,34 +530,38 @@ impl JwtVerifier {
     /// it the cache holds a key for the id, every lookup is satisfied by it, and every token
     /// signed with the new material fails until the process restarts.
     pub async fn verify_token(&self, token: &str) -> Result<AuthorizationToken, JwtVerifierError> {
-        let header = decode_header(token).map_err(JwtVerifierError::ValidationFailed)?;
-        self.check_typ(&header)?;
-        let kid = header.kid.ok_or(JwtVerifierError::HeaderKIDMissing)?;
+        let header = TokenHeader::read(token)?;
+        self.check_typ(header.typ.as_deref())?;
+        let kid = header
+            .kid
+            .as_deref()
+            .ok_or(JwtVerifierError::HeaderKIDMissing)?;
+        header.check_algorithm()?;
         let signer = self.signer_for(token);
 
-        let (key, alg) = signer
+        let key = signer
             .jwk_service
-            .get_key(&kid)
+            .get_key(kid)
             .await
             .map_err(JwtVerifierError::KeyNotFound)?;
 
-        let stale_failure = match self.verify_token_internal(signer, token, &key, &alg) {
+        let stale_failure = match self.verify_token_internal(signer, token, &header, &key) {
             Err(failure) if key_may_be_stale(&failure) => failure,
             result => return result,
         };
 
         // `None` covers both unchanged material and a declined fetch, so the original failure
         // stands rather than being re-derived from the same key.
-        let Some((key, alg)) = signer
+        let Some(key) = signer
             .jwk_service
-            .refresh_key(&kid)
+            .refresh_key(kid)
             .await
             .map_err(JwtVerifierError::KeyNotFound)?
         else {
             return Err(stale_failure);
         };
 
-        self.verify_token_internal(signer, token, &key, &alg)
+        self.verify_token_internal(signer, token, &header, &key)
     }
 
     /// The signer whose keys verify `token`: the exchange issuer's when the token names it as
@@ -395,64 +592,91 @@ impl JwtVerifier {
         &self,
         token: &str,
     ) -> Result<Option<AuthorizationToken>, JwtVerifierError> {
-        let header = decode_header(token).map_err(JwtVerifierError::ValidationFailed)?;
-        self.check_typ(&header)?;
-        let kid = header.kid.ok_or(JwtVerifierError::HeaderKIDMissing)?;
+        let header = TokenHeader::read(token)?;
+        self.check_typ(header.typ.as_deref())?;
+        let kid = header
+            .kid
+            .as_deref()
+            .ok_or(JwtVerifierError::HeaderKIDMissing)?;
+        header.check_algorithm()?;
         let signer = self.signer_for(token);
 
-        let Some((key, alg)) = signer.jwk_service.get_cached_key(&kid) else {
+        let Some(key) = signer.jwk_service.get_cached_key(kid) else {
             return Ok(None);
         };
 
-        match self.verify_token_internal(signer, token, &key, &alg) {
+        match self.verify_token_internal(signer, token, &header, &key) {
             Err(failure) if key_may_be_stale(&failure) => Ok(None),
             result => result.map(Some),
         }
     }
 
-    fn verify_token_internal(
-        &self,
-        signer: Signer<'_>,
-        token: &str,
-        key: &DecodingKey,
-        alg: &jsonwebtoken::Algorithm,
-    ) -> Result<AuthorizationToken, JwtVerifierError> {
-        let mut validation = Validation::new(*alg);
+    /// The claim checks every token gets, whichever family signed it: `jsonwebtoken`'s
+    /// defaults, which require `exp` and check it with 60 seconds' leeway, the issuers `signer`
+    /// may sign for and the accepted audiences. `algorithms` is what a classical token's header
+    /// must name; an ML-DSA-87 token's header is checked by `veoveo_jose`.
+    fn validation(&self, signer: Signer<'_>, algorithms: Vec<Algorithm>) -> Validation {
+        let mut validation = Validation {
+            algorithms,
+            validate_exp: true,
+            ..Validation::default()
+        };
         if let Some(iss) = signer.issuers {
             validation.set_issuer(iss);
         }
         if let Some(aud) = self.jwt_audience.as_ref() {
             validation.set_audience(aud);
         }
+        validation
+    }
 
-        validation.validate_exp = true;
-
+    /// Verifies `token`, whose header is `header`, with `key`. A token whose algorithm is not
+    /// the key's is `InvalidAlgorithm` before any signature is looked at, whichever the
+    /// families: the provider may have rotated the key id to another algorithm.
+    fn verify_token_internal(
+        &self,
+        signer: Signer<'_>,
+        token: &str,
+        header: &TokenHeader,
+        key: &VerificationKey,
+    ) -> Result<AuthorizationToken, JwtVerifierError> {
         debug!("Decoding JWT token");
 
-        let token_data =
-            decode::<AuthorizationToken>(token, key, &validation).map_err(|error| {
-                if matches!(
-                    error.kind(),
-                    jsonwebtoken::errors::ErrorKind::ExpiredSignature
-                ) {
-                    debug!(error = ?error, "Allowable error decoding JWT token");
-                } else {
-                    warn!(error = ?error, "Unexpected error decoding JWT token");
-                }
-                JwtVerifierError::ValidationFailed(error)
-            })?;
+        let verified = match key {
+            VerificationKey::Classical(key)
+                if header.alg.parse::<Algorithm>().ok() == Some(key.algorithm()) =>
+            {
+                decode::<AuthorizationToken>(
+                    token,
+                    key.key(),
+                    &self.validation(signer, vec![key.algorithm()]),
+                )
+                .map(|data| data.claims)
+            }
+            VerificationKey::MlDsa87(key) if header.alg == veoveo_jose::ALGORITHM => {
+                verify_ml_dsa(token, key, &self.validation(signer, Vec::new()))
+            }
+            _ => Err(ErrorKind::InvalidAlgorithm.into()),
+        };
+        let mut claims = verified.map_err(|error| {
+            if matches!(error.kind(), ErrorKind::ExpiredSignature) {
+                debug!(error = ?error, "Allowable error decoding JWT token");
+            } else {
+                warn!(error = ?error, "Unexpected error decoding JWT token");
+            }
+            JwtVerifierError::ValidationFailed(error)
+        })?;
 
-        debug!("Decoded user info: {:?}", token_data.claims);
-        let mut claims = token_data.claims;
+        debug!("Decoded user info: {:?}", claims);
         claims.identity = resolve_identity(&claims)?;
         Ok(claims)
     }
 
-    fn check_typ(&self, header: &jsonwebtoken::Header) -> Result<(), JwtVerifierError> {
+    fn check_typ(&self, typ: Option<&str>) -> Result<(), JwtVerifierError> {
         let Some(accepted) = self.jwt_typ.as_ref() else {
             return Ok(());
         };
-        let presented = header.typ.as_deref().map(normalize_typ);
+        let presented = typ.map(normalize_typ);
         let is_accepted = presented.is_some_and(|presented| {
             accepted
                 .iter()
@@ -515,16 +739,22 @@ impl TokenVerification {
 
 /// Decode `token` without checking its signature, issuer, audience or expiry,
 /// for `server.trust_unsigned_identity`. The claims still have to parse as an
-/// [`AuthorizationToken`] and name an identity.
+/// [`AuthorizationToken`] and name an identity. The token is read with base64url and serde,
+/// so its algorithm is not read at all.
 pub fn decode_unsigned_identity(token: &str) -> Result<AuthorizationToken, JwtVerifierError> {
-    let header = decode_header(token)?;
-    let mut validation = Validation::new(header.alg);
-    validation.insecure_disable_signature_validation();
-    validation.validate_aud = false;
-    validation.validate_exp = false;
-    validation.required_spec_claims.clear();
-    let mut claims =
-        decode::<AuthorizationToken>(token, &DecodingKey::from_secret(&[]), &validation)?.claims;
+    let mut parts = token.split('.');
+    let (Some(_header), Some(claims), Some(_signature), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(JwtVerifierError::ValidationFailed(
+            ErrorKind::InvalidToken.into(),
+        ));
+    };
+    let claims = URL_SAFE_NO_PAD.decode(claims).map_err(|_not_base64| {
+        JwtVerifierError::ValidationFailed(ErrorKind::InvalidToken.into())
+    })?;
+    let mut claims: AuthorizationToken =
+        serde_json::from_slice(&claims).map_err(jsonwebtoken::errors::Error::from)?;
     claims.identity = resolve_identity(&claims)?;
     Ok(claims)
 }

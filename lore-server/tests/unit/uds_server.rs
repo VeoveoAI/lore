@@ -13,9 +13,6 @@ use std::time::UNIX_EPOCH;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use jsonwebtoken::DecodingKey;
-use jsonwebtoken::EncodingKey;
-use jsonwebtoken::Header;
 use lore_base::runtime::LORE_CONTEXT;
 use lore_base::test_util::TempDir;
 use lore_base::test_util::closed_port_url;
@@ -28,6 +25,7 @@ use lore_base::types::KeyType;
 use lore_base::types::Partition;
 use lore_server::auth::jwk::JWKService;
 use lore_server::auth::jwk::JWKServiceError;
+use lore_server::auth::jwk::VerificationKey;
 use lore_server::auth::jwt::AuthorizationToken;
 use lore_server::auth::jwt::JwtVerifier;
 use lore_server::auth::jwt::ResourcePermission;
@@ -78,46 +76,35 @@ use tokio::time::timeout;
 use zerocopy::IntoBytes;
 
 use crate::store::test_support::test_store_create;
+use crate::test_keys;
 use crate::util::test_support::setup_test_execution;
 
 const PATIENCE: Duration = Duration::from_secs(10);
 /// A handshake or stall timeout short enough for a test to wait out.
 const SHORT_TIMEOUT: Duration = Duration::from_millis(200);
-const SECRET: &[u8] = b"uds-server-test-secret";
+const SIGNING_KEY: &str = "uds-server-test-key";
 const AUDIENCE: &str = "lore";
 
 /// Answers every key lookup with the key tokens are signed with.
-struct SharedSecret;
+struct SigningKey;
 
 #[async_trait]
-impl JWKService for SharedSecret {
-    async fn get_key(
-        &self,
-        _kid: &str,
-    ) -> Result<(DecodingKey, jsonwebtoken::Algorithm), JWKServiceError> {
-        Ok((
-            DecodingKey::from_secret(SECRET),
-            jsonwebtoken::Algorithm::HS256,
-        ))
+impl JWKService for SigningKey {
+    async fn get_key(&self, _kid: &str) -> Result<VerificationKey, JWKServiceError> {
+        Ok(test_keys::ml_dsa(SIGNING_KEY).verification_key())
     }
 
-    fn get_cached_key(&self, _kid: &str) -> Option<(DecodingKey, jsonwebtoken::Algorithm)> {
-        Some((
-            DecodingKey::from_secret(SECRET),
-            jsonwebtoken::Algorithm::HS256,
-        ))
+    fn get_cached_key(&self, _kid: &str) -> Option<VerificationKey> {
+        Some(test_keys::ml_dsa(SIGNING_KEY).verification_key())
     }
 
-    async fn refresh_key(
-        &self,
-        _kid: &str,
-    ) -> Result<Option<(DecodingKey, jsonwebtoken::Algorithm)>, JWKServiceError> {
+    async fn refresh_key(&self, _kid: &str) -> Result<Option<VerificationKey>, JWKServiceError> {
         Ok(None)
     }
 }
 
-/// A token granting read and write on `repositories`, signed with `secret`.
-fn token_signed_with(secret: &[u8], repositories: &[Partition]) -> String {
+/// A token granting read and write on `repositories`, signed with the key named `key`.
+fn token_signed_with(key: &str, repositories: &[Partition]) -> String {
     let claims = AuthorizationToken {
         user_id: "tester".to_string(),
         issuer: "test-issuer".to_string(),
@@ -139,13 +126,11 @@ fn token_signed_with(secret: &[u8], repositories: &[Partition]) -> String {
         ),
         ..Default::default()
     };
-    let mut header = Header::new(jsonwebtoken::Algorithm::HS256);
-    header.kid = Some("test".to_string());
-    jsonwebtoken::encode(&header, &claims, &EncodingKey::from_secret(secret)).unwrap()
+    test_keys::ml_dsa(key).sign(&claims)
 }
 
 fn token(repositories: &[Partition]) -> String {
-    token_signed_with(SECRET, repositories)
+    token_signed_with(SIGNING_KEY, repositories)
 }
 
 fn payload_address(payload: &Bytes) -> (Address, Fragment) {
@@ -336,7 +321,7 @@ async fn serve(
         immutable,
         setup.mutable.unwrap_or(mutable),
         JwtVerifier {
-            jwk_service: Arc::new(SharedSecret),
+            jwk_service: Arc::new(SigningKey),
             jwt_issuer: None,
             jwt_audience: Some(vec![AUDIENCE.to_string()]),
             jwt_typ: None,
@@ -517,7 +502,7 @@ async fn a_session_start_without_a_valid_grant_is_refused() {
                 ("no token", String::new()),
                 (
                     "a token signed with another key",
-                    token_signed_with(b"another-secret", &[repository]),
+                    token_signed_with("another-key", &[repository]),
                 ),
                 ("a token granting another partition", token(&[other])),
             ] {

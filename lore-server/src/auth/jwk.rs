@@ -1,18 +1,20 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 use std::collections::HashSet;
-use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::Duration;
 use std::time::Instant;
 
 use async_trait::async_trait;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use dashmap::DashMap;
+use jsonwebtoken::Algorithm;
 use jsonwebtoken::DecodingKey;
 use jsonwebtoken::jwk::AlgorithmParameters;
+use jsonwebtoken::jwk::EllipticCurve;
 use jsonwebtoken::jwk::Jwk;
-use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::jwk::KeyAlgorithm;
 use jsonwebtoken::jwk::KeyOperations;
 use jsonwebtoken::jwk::PublicKeyUse;
@@ -31,15 +33,68 @@ use tracing::Instrument;
 use tracing::info;
 use tracing::warn;
 
+/// The algorithms accepted from an outside identity provider beside ML-DSA-87: the RSA family
+/// and ES384. Never HMAC, ES256 or `EdDSA`.
+pub const ACCEPTED_CLASSICAL_ALGORITHMS: [Algorithm; 7] = [
+    Algorithm::RS256,
+    Algorithm::RS384,
+    Algorithm::RS512,
+    Algorithm::PS256,
+    Algorithm::PS384,
+    Algorithm::PS512,
+    Algorithm::ES384,
+];
+
+/// A key that verifies tokens.
+#[derive(Clone, Debug)]
+pub enum VerificationKey {
+    /// ML-DSA-87 (RFC 9964), which Veoveo signs its own tokens with, verified by `veoveo_jose`.
+    MlDsa87(veoveo_jose::VerifyingKey),
+    /// A key an outside identity provider signs with, verified by `jsonwebtoken`.
+    Classical(ClassicalKey),
+}
+
+/// A `jsonwebtoken` key and the one algorithm it verifies, which is one of
+/// [`ACCEPTED_CLASSICAL_ALGORITHMS`] and belongs to the key's type.
+#[derive(Clone)]
+pub struct ClassicalKey {
+    key: DecodingKey,
+    algorithm: Algorithm,
+}
+
+impl ClassicalKey {
+    /// `None` for an algorithm that is not accepted, or that does not belong to `key`'s type.
+    pub fn new(key: DecodingKey, algorithm: Algorithm) -> Option<Self> {
+        (ACCEPTED_CLASSICAL_ALGORITHMS.contains(&algorithm) && key_is_usable_with(&key, algorithm))
+            .then_some(Self { key, algorithm })
+    }
+
+    pub fn key(&self) -> &DecodingKey {
+        &self.key
+    }
+
+    pub fn algorithm(&self) -> Algorithm {
+        self.algorithm
+    }
+}
+
+impl std::fmt::Debug for ClassicalKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClassicalKey")
+            .field("algorithm", &self.algorithm)
+            .finish_non_exhaustive()
+    }
+}
+
 #[lore_macro::test_pub]
 #[derive(Clone)]
 struct JWKServiceKey {
-    /// Kept so a refresh can tell whether the material behind a key id actually changed.
-    /// `DecodingKey` is opaque and not comparable; this is the only thing that can answer
-    /// "did the identity provider rotate this key, or is it the same one?".
-    jwk: Jwk,
-    decoding_key: DecodingKey,
-    algorithm: jsonwebtoken::Algorithm,
+    /// The JWK as the endpoint served it, kept so a refresh can tell whether the material
+    /// behind a key id actually changed. The verification keys are opaque and not comparable;
+    /// this is the only thing that can answer "did the identity provider rotate this key, or is
+    /// it the same one?".
+    jwk: serde_json::Value,
+    key: VerificationKey,
 }
 
 #[derive(Clone, Default, Deserialize, Debug)]
@@ -56,8 +111,6 @@ pub enum JWKServiceError {
     InternalError,
     #[error("Could not parse jwks endpoint response")]
     ParseError(#[from] serde_json::Error),
-    #[error("Could not decode jwk key")]
-    DecodingError(#[from] jsonwebtoken::errors::Error),
     #[error("Key for kid not found")]
     NotFound,
     #[error("JWKS endpoint returned no key usable for signature verification")]
@@ -84,15 +137,12 @@ pub enum JWKServiceError {
 pub trait JWKService: Send + Sync {
     /// Get the public key for the specified key id. Note: this may potentially result in a network
     /// call if the key for key id is not already cached locally by the implementer of this trait.
-    async fn get_key(
-        &self,
-        kid: &str,
-    ) -> Result<(DecodingKey, jsonwebtoken::Algorithm), JWKServiceError>;
+    async fn get_key(&self, kid: &str) -> Result<VerificationKey, JWKServiceError>;
 
     /// Cache-only lookup that never performs I/O or blocks. Returns `None` when the key
     /// is not cached, letting a synchronous caller (the tonic auth interceptor, which
     /// cannot `.await`) serve the hot path and fall back to [`get_key`] only on a miss.
-    fn get_cached_key(&self, kid: &str) -> Option<(DecodingKey, jsonwebtoken::Algorithm)>;
+    fn get_cached_key(&self, kid: &str) -> Option<VerificationKey>;
 
     /// Re-fetch the key set on the suspicion that `kid`'s cached material is stale, returning
     /// the key only if it changed.
@@ -106,10 +156,7 @@ pub trait JWKService: Send + Sync {
     /// id is indistinguishable from a rotation until the keys are compared. An implementation must
     /// bound how often it fetches, and must not evict the cached key to do so — an empty cache is
     /// precisely the state that legitimately bypasses throttling.
-    async fn refresh_key(
-        &self,
-        kid: &str,
-    ) -> Result<Option<(DecodingKey, jsonwebtoken::Algorithm)>, JWKServiceError>;
+    async fn refresh_key(&self, kid: &str) -> Result<Option<VerificationKey>, JWKServiceError>;
 }
 
 /// Caps on the JWKS request. The auth interceptor reaches this through
@@ -206,9 +253,10 @@ fn permits_signature_verification(jwk: &Jwk) -> bool {
 ///
 /// A declared `alg` is taken at its word: the provider stated the key's purpose, and this
 /// server has no better information. The `use`/`key_ops` check applies only to inference,
-/// where the guess has to be unambiguous to be worth making.
+/// where the guess has to be unambiguous to be worth making. Whether the algorithm is one this
+/// server accepts is [`ClassicalKey::new`]'s question.
 #[lore_macro::test_pub]
-fn signature_algorithm(jwk: &Jwk) -> Option<jsonwebtoken::Algorithm> {
+fn signature_algorithm(jwk: &Jwk) -> Option<Algorithm> {
     let declared = jwk.common.key_algorithm.or_else(|| {
         let is_rsa = matches!(jwk.algorithm, AlgorithmParameters::RSA(_));
         (is_rsa && permits_signature_verification(jwk)).then_some(INFERRED_RSA_ALGORITHM)
@@ -217,42 +265,105 @@ fn signature_algorithm(jwk: &Jwk) -> Option<jsonwebtoken::Algorithm> {
     // `KeyAlgorithm` also covers key-management algorithms (`RSA-OAEP` and friends) that
     // have no signing counterpart in `Algorithm`. Those are encryption keys, and they drop
     // out here rather than failing the fetch that carried them.
-    jsonwebtoken::Algorithm::from_str(&declared.to_string()).ok()
+    Algorithm::try_from(declared).ok()
 }
 
-/// Ask `jsonwebtoken` whether it will ever pair this key with this algorithm, rather than
-/// keeping a second copy of its key-type table.
+/// Whether `jsonwebtoken` pairs this key with this algorithm: whether the algorithm belongs to
+/// the key's type.
 ///
 /// A JWK naming an algorithm from a different family than its `kty` is malformed, and one
 /// such pairing matters more than the rest: an asymmetric key labelled with an HMAC
 /// algorithm, which is the algorithm-confusion forgery where the public value anyone can
-/// read from the JWKS becomes the shared secret.
+/// read from the JWKS becomes the shared secret. `jsonwebtoken` names each key's family and
+/// each algorithm's, so this keeps no second copy of its key-type table.
 ///
-/// `decode` compares the key's family against the validation algorithm *before* it looks at
-/// the token at all, so a string that is not a token gets an answer out of it without any
-/// crypto running and without any claim being read: a mismatch answers `InvalidAlgorithm`,
-/// while a usable pairing gets as far as `InvalidToken`. Going through `decode` rather than
-/// `crypto::verify` is what makes that safe — verifying an HMAC signature against an RSA key
-/// panics inside `DecodingKey::as_bytes`, and this check running first is precisely what
-/// stops it.
-///
-/// This exists for the diagnostic, not for the guarantee. `decode` enforces the same thing
-/// on the request path either way, so if the two checks were ever reordered this would cost
-/// a warning at start-up rather than a rejection at verification — which is the right way
-/// round, and the reason not to hand-roll the table instead. A table that drifted would
-/// refuse keys that are perfectly good.
+/// This exists for the diagnostic, not for the guarantee. `decode` refuses a key of another
+/// family on the request path either way, so this costs a warning at start-up rather than a
+/// rejection at verification.
 #[lore_macro::test_pub]
-fn key_is_usable_with(key: &DecodingKey, algorithm: jsonwebtoken::Algorithm) -> bool {
-    let probe = jsonwebtoken::decode::<serde_json::Value>(
-        "not-a-token",
-        key,
-        &jsonwebtoken::Validation::new(algorithm),
-    );
+fn key_is_usable_with(key: &DecodingKey, algorithm: Algorithm) -> bool {
+    key.family() == algorithm.family()
+}
 
-    !matches!(
-        probe,
-        Err(ref e) if *e.kind() == jsonwebtoken::errors::ErrorKind::InvalidAlgorithm
-    )
+/// Why a key of a key set is skipped.
+#[lore_macro::test_pub]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+enum UnusableKey {
+    #[error("it is not a JWK")]
+    Malformed,
+    #[error("it has no 'kid', so no token header could select it")]
+    NoKeyId,
+    #[error("'alg' is absent and not inferable, or names an algorithm that does not sign")]
+    NoSignatureAlgorithm,
+    #[error("its algorithm is not one this server accepts")]
+    AlgorithmNotAccepted,
+    #[error("its 'use' or 'key_ops' does not permit signature verification")]
+    NotForVerification,
+    #[error("it is an EC key on a curve other than P-384")]
+    CurveNotP384,
+    #[error("its key material could not be decoded")]
+    Undecodable,
+    #[error(
+        "its algorithm does not belong to its key type: caching it would reject every token \
+         naming this key id, with nothing to say why"
+    )]
+    AlgorithmMismatch,
+    #[error(
+        "its 'kid' is not the RFC 7638 thumbprint of its ML-DSA-87 key, which every token naming \
+         the key must match"
+    )]
+    KeyIdNotThumbprint,
+}
+
+/// The key id and verification key `jwk`, one key of a key set, gives this server.
+///
+/// An `AKP` key (RFC 9964) verifies ML-DSA-87 and must say so in `alg`, since its type covers
+/// several algorithms. Any other key verifies one of [`ACCEPTED_CLASSICAL_ALGORITHMS`].
+#[lore_macro::test_pub]
+fn verification_key(jwk: &serde_json::Value) -> Result<(String, VerificationKey), UnusableKey> {
+    let parsed = Jwk::deserialize(jwk).map_err(|_not_a_jwk| UnusableKey::Malformed)?;
+    let kid = parsed.common.key_id.clone().ok_or(UnusableKey::NoKeyId)?;
+
+    if jwk.get("kty").and_then(serde_json::Value::as_str) == Some(veoveo_jose::KEY_TYPE) {
+        if jwk.get("alg").and_then(serde_json::Value::as_str) != Some(veoveo_jose::ALGORITHM) {
+            return Err(UnusableKey::AlgorithmNotAccepted);
+        }
+        if !permits_signature_verification(&parsed) {
+            return Err(UnusableKey::NotForVerification);
+        }
+        let public = jwk
+            .get("pub")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|public| URL_SAFE_NO_PAD.decode(public).ok())
+            .ok_or(UnusableKey::Malformed)?;
+        let key = veoveo_jose::VerifyingKey::new(&public)
+            .map_err(|_undecodable| UnusableKey::Undecodable)?;
+        if key.key_id() != kid {
+            return Err(UnusableKey::KeyIdNotThumbprint);
+        }
+        return Ok((kid, VerificationKey::MlDsa87(key)));
+    }
+
+    let algorithm = signature_algorithm(&parsed).ok_or(UnusableKey::NoSignatureAlgorithm)?;
+    if !ACCEPTED_CLASSICAL_ALGORITHMS.contains(&algorithm) {
+        return Err(UnusableKey::AlgorithmNotAccepted);
+    }
+    if let AlgorithmParameters::EllipticCurve(parameters) = &parsed.algorithm
+        && parameters.curve != EllipticCurve::P384
+    {
+        return Err(UnusableKey::CurveNotP384);
+    }
+    let decoding_key =
+        DecodingKey::from_jwk(&parsed).map_err(|_undecodable| UnusableKey::Undecodable)?;
+    let key = ClassicalKey::new(decoding_key, algorithm).ok_or(UnusableKey::AlgorithmMismatch)?;
+    Ok((kid, VerificationKey::Classical(key)))
+}
+
+/// A key set as this server reads it: each key on its own, so that one it cannot read costs
+/// only itself.
+#[derive(Deserialize)]
+struct KeySet {
+    keys: Vec<serde_json::Value>,
 }
 
 /// One pooled client for every fetch. Building it per request meant a fresh TLS
@@ -513,7 +624,7 @@ impl JwkServiceImpl {
     }
 
     /// The raw key material behind a key id, for comparing a cache entry across a refresh.
-    fn cached_jwk(&self, kid: &str) -> Option<Jwk> {
+    fn cached_jwk(&self, kid: &str) -> Option<serde_json::Value> {
         self.cached_set.get(kid).map(|key| key.jwk.clone())
     }
 
@@ -653,7 +764,7 @@ impl JwkServiceImpl {
             body
         };
 
-        let new_jwks: JwkSet = serde_json::from_str(response_body.as_str()).map_err(|e| {
+        let new_jwks: KeySet = serde_json::from_str(response_body.as_str()).map_err(|e| {
             let excerpt = body_excerpt(&response_body);
             if is_file {
                 warn!("invalid JWKS file contents: {excerpt}");
@@ -666,51 +777,19 @@ impl JwkServiceImpl {
         // Build the full set first so a parse failure leaves the cache untouched.
         //
         // A key this server cannot use is skipped, not fatal. A JWKS legitimately carries
-        // keys that are none of its business — encryption keys, key types it does not
-        // implement — and one of them must not cost every other key in the document, which
-        // during start-up is the whole of authentication.
+        // keys that are none of its business — encryption keys, key types and algorithms it
+        // does not accept — and one of them must not cost every other key in the document,
+        // which during start-up is the whole of authentication. So each key is read on its
+        // own, and one that is not even a JWK is skipped like the rest.
         let mut new_entries: Vec<(String, JWKServiceKey)> = Vec::with_capacity(new_jwks.keys.len());
         for jwk in new_jwks.keys {
-            let Some(kid) = jwk.common.key_id.clone() else {
-                warn!("Skipping JWK with no 'kid': it could never be selected by a token header");
-                continue;
-            };
-
-            let Some(algorithm) = signature_algorithm(&jwk) else {
-                warn!(
-                    %kid,
-                    "Skipping JWK with no usable signature algorithm: 'alg' is absent and not \
-                     inferable, or names an algorithm that does not sign"
-                );
-                continue;
-            };
-
-            let decoding_key = match DecodingKey::from_jwk(&jwk) {
-                Ok(decoding_key) => decoding_key,
-                Err(e) => {
-                    warn!(%kid, "Skipping JWK whose key material could not be decoded: {e:?}");
-                    continue;
+            match verification_key(&jwk) {
+                Ok((kid, key)) => new_entries.push((kid, JWKServiceKey { jwk, key })),
+                Err(reason) => {
+                    let kid = jwk.get("kid").and_then(serde_json::Value::as_str);
+                    warn!(kid, "Skipping JWK: {reason}");
                 }
-            };
-
-            if !key_is_usable_with(&decoding_key, algorithm) {
-                warn!(
-                    %kid,
-                    ?algorithm,
-                    "Skipping JWK whose algorithm does not belong to its key type: caching it \
-                     would reject every token naming this key id, with nothing to say why"
-                );
-                continue;
             }
-
-            new_entries.push((
-                kid,
-                JWKServiceKey {
-                    decoding_key,
-                    jwk,
-                    algorithm,
-                },
-            ));
         }
 
         // Nothing usable is a failed fetch, not a successful fetch of nothing. Publishing an
@@ -738,10 +817,7 @@ impl JwkServiceImpl {
 
 #[async_trait]
 impl JWKService for JwkServiceImpl {
-    async fn get_key(
-        &self,
-        kid: &str,
-    ) -> Result<(DecodingKey, jsonwebtoken::Algorithm), JWKServiceError> {
+    async fn get_key(&self, kid: &str) -> Result<VerificationKey, JWKServiceError> {
         if let Some(hit) = self.get_cached_key(kid) {
             return Ok(hit);
         }
@@ -749,15 +825,11 @@ impl JWKService for JwkServiceImpl {
         self.get_cached_key(kid).ok_or(JWKServiceError::NotFound)
     }
 
-    fn get_cached_key(&self, kid: &str) -> Option<(DecodingKey, jsonwebtoken::Algorithm)> {
-        let key = self.cached_set.get(kid)?;
-        Some((key.decoding_key.clone(), key.algorithm))
+    fn get_cached_key(&self, kid: &str) -> Option<VerificationKey> {
+        Some(self.cached_set.get(kid)?.key.clone())
     }
 
-    async fn refresh_key(
-        &self,
-        kid: &str,
-    ) -> Result<Option<(DecodingKey, jsonwebtoken::Algorithm)>, JWKServiceError> {
+    async fn refresh_key(&self, kid: &str) -> Result<Option<VerificationKey>, JWKServiceError> {
         let before = self.cached_jwk(kid);
         // `None` rather than `Some(kid)`: the caller already has a key for this id, so the
         // "already cached, nothing to do" short-circuit is the very thing being worked

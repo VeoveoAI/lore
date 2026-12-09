@@ -252,9 +252,9 @@ async fn handshake_capacity_refuses_excess_and_recovers_after_disconnect() {
             }
             let client = TlsConnector::from(Arc::new(
                 rustls::ClientConfig::builder_with_provider(Arc::new(
-                    rustls::crypto::ring::default_provider(),
+                    lore_transport::tls::provider(),
                 ))
-                .with_safe_default_protocol_versions()
+                .with_protocol_versions(&[&rustls::version::TLS13])
                 .unwrap()
                 .with_root_certificates(roots)
                 .with_no_client_auth(),

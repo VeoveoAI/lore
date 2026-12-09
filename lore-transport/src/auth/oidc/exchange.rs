@@ -102,9 +102,9 @@ pub fn is_exchanging(oidc: &Oidc) -> bool {
 
 /// The authorization token on Tier 1: the login token itself.
 pub fn unexchanged(subject_token: &str) -> Result<AuthorizationToken, ProtocolError> {
-    let claims = insecure_decode_token(subject_token)
-        .map_err(|source| ProtocolError::internal_with_context(source, "reading the login token"))?
-        .claims;
+    let claims = insecure_decode_token(subject_token).map_err(|source| {
+        ProtocolError::internal_with_context(source, "reading the login token")
+    })?;
     Ok(AuthorizationToken {
         token: subject_token.to_owned(),
         expires_ms: claims.expires.saturating_mul(1000),
@@ -207,9 +207,9 @@ pub async fn login(
 /// The hosts the login token may be sent to: those its claims name, and the login
 /// issuer's own, which the token store also records for it.
 fn login_token_hosts(oidc: &Oidc, subject_token: &str) -> Result<Vec<String>, ProtocolError> {
-    let claims = insecure_decode_token(subject_token)
-        .map_err(|source| ProtocolError::internal_with_context(source, "reading the login token"))?
-        .claims;
+    let claims = insecure_decode_token(subject_token).map_err(|source| {
+        ProtocolError::internal_with_context(source, "reading the login token")
+    })?;
     let mut hosts = claims.acceptable_root_domains();
     let login_host = get_domain_or_empty(&oidc.issuer);
     if !login_host.is_empty() {
@@ -283,7 +283,7 @@ fn authorization_token(response: ExchangeResponse) -> Result<AuthorizationToken,
             body_excerpt(&token_type)
         )));
     }
-    let Ok(decoded) = insecure_decode_token(&access_token) else {
+    let Ok(claims) = insecure_decode_token(&access_token) else {
         return Err(ProtocolError::internal(
             "OIDC token exchange issued an access token that is not a JWT carrying the \
              standard claims",
@@ -291,7 +291,7 @@ fn authorization_token(response: ExchangeResponse) -> Result<AuthorizationToken,
     };
     Ok(AuthorizationToken {
         token: access_token,
-        expires_ms: decoded.claims.expires.saturating_mul(1000),
+        expires_ms: claims.expires.saturating_mul(1000),
         lifetime_ms: token::lifetime_ms(expires_in),
         // Populated by the orchestration layer from the token's claims.
         acceptable_root_domains: Vec::new(),

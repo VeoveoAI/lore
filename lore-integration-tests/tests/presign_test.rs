@@ -26,7 +26,7 @@ mod presign_tests {
     fn test_presign_config() -> PresignConfig {
         let key_bytes = [0u8; 32];
         PresignConfig {
-            hmac_key: ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &key_bytes),
+            hmac_key: aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, &key_bytes),
             key_id: "test_key_id_1234".to_string(),
             min_ttl_seconds: 1,
             default_ttl_seconds: 3600,
@@ -109,7 +109,7 @@ mod presign_tests {
             token_verification: lore_server::auth::jwt::TokenVerification::Ignore,
             repository_authorizer: Arc::new(AllowAllRepositoryAuthorizer),
             max_file_size: 10 * 1024 * 1024,
-            presign_config: Some(test_presign_config()),
+            presign_config: Some(Arc::new(test_presign_config())),
         };
 
         let health = ServerHealth::new_without_availability(state.immutable_store.clone());

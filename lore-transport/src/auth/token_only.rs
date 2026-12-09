@@ -18,9 +18,7 @@ use crate::types::ResolvedUser;
 pub struct TokenOnlyUserService;
 
 fn bearer(authz_token: &str) -> Option<JWTUserInfo> {
-    insecure_decode_token(authz_token)
-        .ok()
-        .map(|decoded| decoded.claims)
+    insecure_decode_token(authz_token).ok()
 }
 
 fn bearer_display_name(bearer: &JWTUserInfo) -> String {

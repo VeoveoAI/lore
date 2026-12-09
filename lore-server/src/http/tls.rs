@@ -14,6 +14,7 @@ use anyhow::Result;
 use anyhow::anyhow;
 use axum::serve::Listener;
 use lore_base::lore_spawn_net;
+use lore_transport::tls;
 use lore_transport::tls::load_certs;
 use lore_transport::tls::load_private_key;
 use rustls::ServerConfig;
@@ -39,20 +40,19 @@ const READY_CONNECTIONS: usize = 64;
 /// file descriptors.
 const ACCEPT_RETRY: Duration = Duration::from_secs(1);
 
-/// The server's TLS configuration for `settings`: its certificate and key, and no client
-/// certificates. axum serves HTTP/1.1 here, so that is all it offers.
+/// The server's TLS configuration for `settings`: the TLS profile, its certificate and key, and no
+/// client certificates. axum serves HTTP/1.1 here, so that is all it offers.
 pub fn server_config(settings: &CertificateSettings) -> Result<Arc<ServerConfig>> {
     let certificates = load_certs(&settings.cert_file)
         .map_err(|err| anyhow!("HTTP certificate {}: {err}", settings.cert_file.display()))?;
     let key = load_private_key(&settings.pkey_file)
         .map_err(|err| anyhow!("HTTP private key {}: {err}", settings.pkey_file.display()))?;
-    let mut config =
-        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()
-            .map_err(|err| anyhow!("HTTP TLS configuration: {err}"))?
-            .with_no_client_auth()
-            .with_single_cert(certificates, key)
-            .map_err(|err| anyhow!("HTTP certificate and key: {err}"))?;
+    let mut config = ServerConfig::builder_with_provider(Arc::new(tls::provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|err| anyhow!("HTTP TLS configuration: {err}"))?
+        .with_no_client_auth()
+        .with_single_cert(certificates, key)
+        .map_err(|err| anyhow!("HTTP certificate and key: {err}"))?;
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(Arc::new(config))
 }

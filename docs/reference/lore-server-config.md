@@ -78,7 +78,7 @@ Unset or blank, `LORE_CORE_TIMER` is `per-worker`. Surrounding whitespace is ign
 
 With no config files loaded, the server runs as a self-contained, single-node instance, substituting ephemeral local artifacts for what a production deployment would configure. It logs each substitution so the choice is visible.
 
-- **TLS certificate.** When a QUIC endpoint that does not require mutual TLS has no certificate, the server writes a self-signed certificate for `localhost`, `127.0.0.1`, and `::1` to `<temp>/lore-server/<endpoint>-<pid>-cert.pem` (and `-key.pem`), where `<pid>` is the server's process id. It's untrusted, regenerated on every restart, and for local development only.
+- **TLS certificate.** When a QUIC endpoint that does not require mutual TLS has no certificate, the server writes a self-signed P-384 certificate for `localhost`, `127.0.0.1`, and `::1` to `<temp>/lore-server/<endpoint>-<pid>-cert.pem` (and `-key.pem`), where `<pid>` is the server's process id. It's untrusted, regenerated on every restart, and for local development only.
 - **Local store path.** When a local store has no `path`, it uses `<temp>/lore-server`. Because that path is fixed, a later run reopens the same directory and reuses whatever the previous run left.
 - **Presigned URL feature.** When `presigned_url_hmac_key` is absent, the feature starts disabled.
 
@@ -100,6 +100,10 @@ The `[server]` table and its sub-tables configure the network endpoints, gracefu
 | `server.runtime_shutdown_timeout_seconds` | `25` | Seconds to wait for the async runtime to shut down after connections close. Accepts the alias `shutdown_delay_seconds`. |
 | `server.trust_unsigned_identity` | `false` | Without `[server.auth]`, take the caller's identity from an unsigned bearer token on gRPC, HTTP and QUIC. See [Unsigned identity](#unsigned-identity). The server refuses to start if it is set beside `[server.auth]`. |
 | `server.upstream_connections` | `4` | Storage connections the server opens to the [upstream](../glossary.md#upstream) of a `remote` immutable or mutable store for each identity it authenticates there as (see [Remote store mode](#remote-store-mode)), from `1` to `10`; `0` reads as `1`. The connections belong to the upstream and the identity, not to a repository: every repository the server reaches there as that identity shares them, as do its QUIC, gRPC and socket handlers. |
+
+### TLS
+
+Every TLS connection the server accepts or makes — QUIC, gRPC, HTTPS, and its own clients for key sets, upstreams, telemetry, Consul and object stores — uses TLS 1.3 with the `TLS_AES_256_GCM_SHA384` cipher suite only, and establishes keys with ML-KEM-1024, X25519MLKEM768 or P-384, preferred in that order. No setting changes this. A peer that offers only TLS 1.2, another cipher suite, or only other key exchange groups fails the handshake. The one exception is the S3/PostgreSQL store's connection to PostgreSQL, which its driver builds from AWS-LC's default suites and groups: TLS 1.3 or 1.2, with X25519MLKEM768 among the groups. The certificates in the certificate blocks below can be RSA or ECDSA; we recommend P-384. See [ADR-00048](../developing/decisions/00048-tls-runs-on-aws-lc-rs-with-the-cnsa-2-0-profile.md).
 
 ### Advertised endpoints
 
@@ -447,6 +451,16 @@ repository_get = true
 ### Authentication
 
 `[server.auth]` configures JWT verification for the gRPC API. When `[server.auth]` is defined, JWT verification is enabled. If it is absent, the services accept unauthenticated requests, and every caller holds `read`, `write`, `obliterate` and `presign` on every partition. Repository delete and branch protection, which otherwise need `owner` or `admin`, or `write` for the repository's creator, need only `write` there, since an unauthenticated caller has no identity to compare with the creator. So does a change of the repository metadata key `unmergeable`, which otherwise needs `owner` or `admin`, beside `write`, whoever created the repository. With `[server.auth]`, `set-protected` also permits branch protection; `lore branch protect` and `lore branch unprotect` also need `write`. If `[server.auth.jwk].endpoint` is set, it will be used as the JWKS endpoint. If not, the validation keys will be discovered from JWT issuer OIDC discovery document.
+
+The server verifies tokens signed with ML-DSA-87 and, from issuers that sign classically, with RS256, RS384, RS512, PS256, PS384, PS512 and ES384. It refuses a token naming any other algorithm, including HS256, HS384, HS512, ES256 and EdDSA, before it looks up a key. Every token gets the same `iss`, `aud`, `typ` and `exp` checks, with 60 seconds of leeway on `exp`, whichever algorithm signed it.
+
+The server keeps a key of the JWKS when it can verify one of these algorithms with it, and skips any other key with a warning naming the key's `kid` and the reason:
+
+- An ML-DSA-87 key has `kty` `AKP`, `alg` `ML-DSA-87` and a `pub` holding the 2,592-byte public key, and its `kid` is the key's RFC 7638 thumbprint (RFC 9964).
+- An RSA key declares an RSA algorithm, or declares no `alg` and is for signing, which reads as RS256.
+- An EC key has `crv` `P-384` and `alg` `ES384`.
+
+A JWKS with no key the server keeps fails the fetch, and fails startup when it's the first.
 
 When `[server.auth]` is present, `jwt_issuer` and `jwt_audience` are both mandatory and the server refuses to start without them: A deployment that verifies tokens without pinning issuer would accept tokens from any issuer. And a deployment that doesn't pin the audience would accept tokens minted for any service.
 

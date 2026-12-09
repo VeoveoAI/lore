@@ -190,22 +190,18 @@ mod authorized_session {
     use std::time::SystemTime;
     use std::time::UNIX_EPOCH;
 
-    use jsonwebtoken::Algorithm;
-    use jsonwebtoken::DecodingKey;
-    use jsonwebtoken::EncodingKey;
-    use jsonwebtoken::Header;
-    use jsonwebtoken::encode;
     use lore_server::auth::jwk::JWKService;
     use lore_server::auth::jwk::JWKServiceError;
+    use lore_server::auth::jwk::VerificationKey;
     use lore_server::auth::jwt::AuthorizationToken;
     use lore_server::auth::jwt::JwtVerifier;
     use lore_server::auth::jwt::ResourcePermission;
     use lore_server::authnz::repository_authorizer::AuthClientAuthorizer;
 
     use super::*;
+    use crate::test_keys;
 
-    const ALGORITHM: Algorithm = Algorithm::HS256;
-    const SIGNING_SECRET: &str = "storage-v4-test-secret";
+    const SIGNING_KEY: &str = "storage-v4-test-key";
     const TEST_AUDIENCE: &str = "lore-test";
 
     mockall::mock! {
@@ -216,17 +212,17 @@ mod authorized_session {
             async fn get_key(
                 &self,
                 kid: &str,
-            ) -> Result<(DecodingKey, jsonwebtoken::Algorithm), JWKServiceError>;
+            ) -> Result<VerificationKey, JWKServiceError>;
 
             fn get_cached_key(
                 &self,
                 kid: &str,
-            ) -> Option<(DecodingKey, jsonwebtoken::Algorithm)>;
+            ) -> Option<VerificationKey>;
 
             async fn refresh_key(
                 &self,
                 kid: &str,
-            ) -> Result<Option<(DecodingKey, jsonwebtoken::Algorithm)>, JWKServiceError>;
+            ) -> Result<Option<VerificationKey>, JWKServiceError>;
         }
     }
 
@@ -234,7 +230,7 @@ mod authorized_session {
         let mut jwk_service = MockTestJWKService::new();
         jwk_service
             .expect_get_key()
-            .returning(|_| Ok((DecodingKey::from_secret(SIGNING_SECRET.as_ref()), ALGORITHM)));
+            .returning(|_| Ok(test_keys::ml_dsa(SIGNING_KEY).verification_key()));
         JwtVerifier {
             jwk_service: Arc::new(jwk_service),
             jwt_issuer: None,
@@ -266,14 +262,7 @@ mod authorized_session {
             ),
             ..Default::default()
         };
-        let mut header = Header::new(ALGORITHM);
-        header.kid = Some("test-kid".to_string());
-        encode(
-            &header,
-            &claims,
-            &EncodingKey::from_secret(SIGNING_SECRET.as_ref()),
-        )
-        .unwrap()
+        test_keys::ml_dsa(SIGNING_KEY).sign(&claims)
     }
 
     async fn authenticated_service() -> StorageServiceV4 {

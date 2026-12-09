@@ -32,6 +32,12 @@ use parking_lot::Mutex;
 use test_server::StubResponse;
 use test_server::StubServer;
 
+/// Installs the TLS profile, as every Lore entry point does, before any test builds a client.
+#[ctor::ctor]
+fn install_tls_profile() {
+    lore_transport::tls::install().expect("the TLS profile installs");
+}
+
 /// A builder that names no region and no endpoint, and signs with static keys.
 fn without_region() -> AwsClientBuilder<WantsService> {
     AwsClientBuilder::builder()

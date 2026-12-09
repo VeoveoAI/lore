@@ -181,11 +181,12 @@ pub struct Cli {
 /// and resource detectors.
 ///
 /// This function:
-/// 1. Loads settings from the configuration files
-/// 2. Creates and configures the tokio runtime
-/// 3. Initializes telemetry with the provided resource detectors
-/// 4. Registers plugins and hooks
-/// 5. Configures stores, starts endpoints, and runs until shutdown
+/// 1. Installs the TLS profile as the process's provider, failing where another is installed
+/// 2. Loads settings from the configuration files
+/// 3. Creates and configures the tokio runtime
+/// 4. Initializes telemetry with the provided resource detectors
+/// 5. Registers plugins and hooks
+/// 6. Configures stores, starts endpoints, and runs until shutdown
 ///
 /// # Example
 ///
@@ -204,6 +205,7 @@ fn server_runtime(settings: &Settings) -> tokio::runtime::Handle {
 }
 
 pub fn server_main(config: ServerConfig) -> Result<()> {
+    lore_transport::tls::install()?;
     set_fallback_user_agent_product("lore-server".to_string());
     assume_server_policies();
 

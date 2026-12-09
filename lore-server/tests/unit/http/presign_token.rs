@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
+use aws_lc_rs::hmac;
 use lore_server::http::presign_token::*;
-use ring::hmac;
 
 fn test_key() -> hmac::Key {
     hmac::Key::new(hmac::HMAC_SHA256, &[0u8; 32])

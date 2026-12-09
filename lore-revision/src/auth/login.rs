@@ -138,18 +138,15 @@ async fn store_authentication(
     };
 
     let decoded_token = insecure_decode_token(&authn.token).internal("decoding token")?;
-    verify_jwt_usage_for_remote(
-        &decoded_token.claims,
-        &domain_from_url_or_url(recipient_url),
-    )
-    .forward::<LoginError>("verifying JWT usage for remote")?;
+    verify_jwt_usage_for_remote(&decoded_token, &domain_from_url_or_url(recipient_url))
+        .forward::<LoginError>("verifying JWT usage for remote")?;
 
     if !execution_context().globals().dry_run() {
         token_store::store_user_token_and_refresh_token_with_receipt(
             auth_url,
             user_info.id.as_str(),
             &authn.token,
-            decoded_token.claims.acceptable_root_domains(),
+            decoded_token.acceptable_root_domains(),
             authn.refresh_token.as_deref(),
             authn.refresh_expires_ms,
             authn.scope.as_deref(),
@@ -217,7 +214,7 @@ pub(crate) async fn with_token(
     let user_info = if token_type == "lore" {
         // Direct lore token — just validate and store, no exchange needed
         let decoded_token = insecure_decode_token(token).internal("decoding token")?;
-        verify_jwt_usage_for_remote(&decoded_token.claims, &domain_from_url_or_url(&remote_url))
+        verify_jwt_usage_for_remote(&decoded_token, &domain_from_url_or_url(&remote_url))
             .forward::<LoginError>("verifying JWT usage for remote")?;
 
         if let Some(user_info) = lore_credential::user_info_from_token(token.to_string()) {
@@ -228,7 +225,7 @@ pub(crate) async fn with_token(
                     auth_url.as_str(),
                     user_info.id.as_str(),
                     token,
-                    decoded_token.claims.acceptable_root_domains(),
+                    decoded_token.acceptable_root_domains(),
                     None,
                     0,
                     None,
@@ -404,7 +401,7 @@ pub async fn interactive(
 
     // 4. Verify the given remote can be trusted with this JWT.
     let decoded_token = insecure_decode_token(&authn.token).internal("decoding token")?;
-    verify_jwt_usage_for_remote(&decoded_token.claims, &domain_from_url_or_url(&remote_url))
+    verify_jwt_usage_for_remote(&decoded_token, &domain_from_url_or_url(&remote_url))
         .forward::<InteractiveLoginError>("verifying JWT usage for remote")?;
 
     lore_debug!("Auth successful");
@@ -413,7 +410,7 @@ pub async fn interactive(
             auth_url.as_str(),
             authn.user_id.as_str(),
             authn.token.as_str(),
-            decoded_token.claims.acceptable_root_domains(),
+            decoded_token.acceptable_root_domains(),
             authn.refresh_token.as_deref(),
             authn.refresh_expires_ms,
             authn.scope.as_deref(),

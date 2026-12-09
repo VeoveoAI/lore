@@ -176,13 +176,13 @@ pub fn authentication_token(response: TokenResponse) -> Result<AuthenticationTok
             body_excerpt(&token_type)
         )));
     }
-    let Ok(decoded) = lore_credential::insecure_decode_token(&access_token) else {
+    let Ok(claims) = lore_credential::insecure_decode_token(&access_token) else {
         return Err(ProtocolError::internal(
             "OIDC access token is not a JWT carrying the standard claims",
         ));
     };
     let Some(access) = lore_credential::user_info_from_token(access_token) else {
-        let (claim, _) = decoded.claims.identity_source();
+        let (claim, _) = claims.identity_source();
         return Err(ProtocolError::internal(format!(
             "OIDC access token names no one: its identity claim '{claim}' is empty, null or not a string"
         )));

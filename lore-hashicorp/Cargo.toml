@@ -9,10 +9,12 @@ test = false
 
 [dependencies]
 async-trait = { workspace = true }
+hyper-rustls = { workspace = true, features = ["http1", "webpki-roots"] }
 opentelemetry = { workspace = true }
 opentelemetry_sdk = { workspace = true }
 rand = { workspace = true }
-rs-consul = "0.13.0"
+rs-consul = "0.16.0"
+rustls = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 lore-revision = { workspace = true }

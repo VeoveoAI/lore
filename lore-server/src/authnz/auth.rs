@@ -60,8 +60,10 @@ fn auth_endpoint(
         ))
         .keep_alive_while_idle(settings.http2_keepalive_while_idle);
     if url.starts_with("https://") {
+        let tls = grpc_client_tls_config()
+            .warn_map_err(|_| Status::internal(format!("Failed to configure TLS for {service}")))?;
         endpoint = endpoint
-            .tls_config(grpc_client_tls_config())
+            .tls_config(tls)
             .warn_map_err(|_| Status::internal(format!("Failed to configure TLS for {service}")))?;
     }
     Ok(endpoint)

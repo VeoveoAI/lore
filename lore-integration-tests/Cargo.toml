@@ -34,14 +34,14 @@ path = "tests/store_retention_test.rs"
 [dependencies]
 anyhow = { workspace = true }
 async-trait = { workspace = true }
+aws-lc-rs = { workspace = true }
 axum = { workspace = true }
 bytes = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true }
-ring = { workspace = true }
 serde_json = { workspace = true }
 smallvec = { workspace = true }
-rs-consul = "0.13.0"
+rs-consul = "0.16.0"
 tokio = { workspace = true }
 tokio-stream = { workspace = true, optional = true }
 tonic = { workspace = true, optional = true }

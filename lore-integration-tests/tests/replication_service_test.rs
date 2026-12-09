@@ -64,7 +64,7 @@ mod replication_service_tests {
         use rcgen::KeyPair;
         use rcgen::KeyUsagePurpose;
 
-        let ca_key = KeyPair::generate()?;
+        let ca_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384)?;
         let mut ca_params = CertificateParams::new(Vec::<String>::new())?;
         ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
@@ -72,11 +72,11 @@ mod replication_service_tests {
         let ca_pem = ca_cert.pem();
         let issuer = Issuer::new(ca_params, ca_key);
 
-        let server_key = KeyPair::generate()?;
+        let server_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384)?;
         let server_params = CertificateParams::new(vec!["localhost".to_string()])?;
         let server_cert = server_params.signed_by(&server_key, &issuer)?;
 
-        let client_key = KeyPair::generate()?;
+        let client_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384)?;
         let client_params = CertificateParams::new(vec!["client".to_string()])?;
         let client_cert = client_params.signed_by(&client_key, &issuer)?;
 

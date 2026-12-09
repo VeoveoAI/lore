@@ -62,6 +62,11 @@ pub fn client_main() -> ExitCode {
         )
     };
 
+    if let Err(err) = lore::install_tls_profile() {
+        crate::eprintln!("Error: {err}");
+        return ExitCode::FAILURE;
+    }
+
     let time_start = Instant::now();
 
     let cli = LoreCli::parse();

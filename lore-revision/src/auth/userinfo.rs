@@ -124,11 +124,9 @@ async fn open_user_service(
     .await
     .forward::<UserInfoError>("Failed authorization token exchange")?;
 
-    let claims = insecure_decode_token(&token)
-        .map_err(|err| {
-            UserInfoError::internal_with_context(err, "decoding the user service token")
-        })?
-        .claims;
+    let claims = insecure_decode_token(&token).map_err(|err| {
+        UserInfoError::internal_with_context(err, "decoding the user service token")
+    })?;
     verify_jwt_usage_for_remote(&claims, &user_domain)
         .forward::<UserInfoError>("The token is not suitable for the user service")?;
 
@@ -334,9 +332,9 @@ fn access_token_event(
     // Expiry and authorized domains come from the token itself, matching what
     // `auth list` reports for stored authorization entries.
     let (authorized_domains, expires) = match lore_credential::insecure_decode_token(&token) {
-        Ok(decoded) => (
-            decoded.claims.acceptable_root_domains().join(", "),
-            decoded.claims.expires.saturating_mul(1000),
+        Ok(claims) => (
+            claims.acceptable_root_domains().join(", "),
+            claims.expires.saturating_mul(1000),
         ),
         Err(_) => (String::new(), 0),
     };

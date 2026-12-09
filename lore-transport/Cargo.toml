@@ -67,6 +67,8 @@ ctor = { workspace = true }
 libc = { workspace = true }
 lore-base = { workspace = true, features = ["test-util"] }
 lore-transport = { workspace = true, features = ["test-util"] }
+# The key-exchange group a QUIC handshake negotiated, for the TLS profile's tests.
+quinn-proto = { workspace = true, features = ["__rustls-post-quantum-test"] }
 
 [features]
 trace_log = ["lore-base/trace_log"]

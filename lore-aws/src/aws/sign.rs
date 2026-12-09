@@ -17,11 +17,11 @@
 //!   `UNSIGNED-PAYLOAD` (see [`payload_hash`]).
 use std::fmt::Write as _;
 
+use aws_lc_rs::digest;
+use aws_lc_rs::hmac;
 use http::HeaderMap;
 use http::HeaderValue;
 use parking_lot::RwLock;
-use ring::digest;
-use ring::hmac;
 use smallvec::SmallVec;
 use time::UtcDateTime;
 use url::Url;

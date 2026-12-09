@@ -111,18 +111,18 @@ def _write_throwaway_jwks(path: Path) -> None:
     against it, so the private half is dropped on the floor."""
 
     def b64url(n: int) -> str:
-        return base64.urlsafe_b64encode(n.to_bytes(32, "big")).rstrip(b"=").decode()
+        return base64.urlsafe_b64encode(n.to_bytes(48, "big")).rstrip(b"=").decode()
 
-    numbers = ec.generate_private_key(ec.SECP256R1()).public_key().public_numbers()
+    numbers = ec.generate_private_key(ec.SECP384R1()).public_key().public_numbers()
     path.write_text(
         json.dumps(
             {
                 "keys": [
                     {
                         "kty": "EC",
-                        "crv": "P-256",
+                        "crv": "P-384",
                         "kid": "throwaway-test-key",
-                        "alg": "ES256",
+                        "alg": "ES384",
                         "use": "sig",
                         "x": b64url(numbers.x),
                         "y": b64url(numbers.y),

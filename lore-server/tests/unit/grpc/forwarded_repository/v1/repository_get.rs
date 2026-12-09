@@ -220,19 +220,15 @@ mod token_verification {
     use std::time::UNIX_EPOCH;
 
     use async_trait::async_trait;
-    use jsonwebtoken::Algorithm;
-    use jsonwebtoken::DecodingKey;
-    use jsonwebtoken::EncodingKey;
-    use jsonwebtoken::Header;
-    use jsonwebtoken::encode;
     use lore_server::auth::jwk::JWKService;
     use lore_server::auth::jwk::JWKServiceError;
+    use lore_server::auth::jwk::VerificationKey;
     use lore_server::auth::jwt::AuthorizationToken;
 
     use super::*;
+    use crate::test_keys;
 
-    const ALGORITHM: Algorithm = Algorithm::HS256;
-    const SIGNING_SECRET: &str = "forwarded-get-test-secret";
+    const SIGNING_KEY: &str = "forwarded-get-test-key";
     const TEST_AUDIENCE: &str = "lore-test";
 
     mockall::mock! {
@@ -243,17 +239,17 @@ mod token_verification {
             async fn get_key(
                 &self,
                 kid: &str,
-            ) -> Result<(DecodingKey, jsonwebtoken::Algorithm), JWKServiceError>;
+            ) -> Result<VerificationKey, JWKServiceError>;
 
             fn get_cached_key(
                 &self,
                 kid: &str,
-            ) -> Option<(DecodingKey, jsonwebtoken::Algorithm)>;
+            ) -> Option<VerificationKey>;
 
             async fn refresh_key(
                 &self,
                 kid: &str,
-            ) -> Result<Option<(DecodingKey, jsonwebtoken::Algorithm)>, JWKServiceError>;
+            ) -> Result<Option<VerificationKey>, JWKServiceError>;
         }
     }
 
@@ -261,7 +257,7 @@ mod token_verification {
         let mut service = MockTestJWKService::new();
         service
             .expect_get_key()
-            .returning(|_| Ok((DecodingKey::from_secret(SIGNING_SECRET.as_ref()), ALGORITHM)));
+            .returning(|_| Ok(test_keys::ml_dsa(SIGNING_KEY).verification_key()));
         JwtVerifier {
             jwk_service: Arc::new(service),
             jwt_issuer: None,
@@ -284,10 +280,7 @@ mod token_verification {
             audience: vec![TEST_AUDIENCE.to_string()],
             ..AuthorizationToken::default()
         };
-        let key = EncodingKey::from_secret(SIGNING_SECRET.as_ref());
-        let mut header = Header::new(ALGORITHM);
-        header.kid = Some("test-kid".to_string());
-        encode(&header, &claims, &key).unwrap()
+        test_keys::ml_dsa(SIGNING_KEY).sign(&claims)
     }
 
     /// Permits, recording the `(raw, user_id)` pair of the token it was

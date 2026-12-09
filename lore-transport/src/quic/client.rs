@@ -36,7 +36,6 @@ use quinn::AckFrequencyConfig;
 use quinn::IdleTimeout;
 use quinn::VarInt;
 use quinn::congestion;
-use quinn::crypto::rustls::QuicClientConfig;
 use thiserror::Error;
 use tokio::sync::RwLock;
 use tokio::sync::Semaphore;
@@ -65,6 +64,7 @@ use crate::connection::RECONNECT_MAX_DELAY;
 use crate::connection::RECONNECT_START_DELAY;
 use crate::connection::authenticates_server;
 use crate::error::ProtocolError;
+use crate::tls;
 use crate::tls::client_root_store;
 use crate::tls::load_certs;
 use crate::tls::load_private_key;
@@ -880,7 +880,7 @@ pub mod insecure_client_auth {
 
     impl SkipServerVerification {
         pub fn new() -> Arc<Self> {
-            Arc::new(Self(Arc::new(rustls::crypto::ring::default_provider())))
+            Arc::new(Self(Arc::new(crate::tls::provider())))
         }
     }
 
@@ -935,8 +935,11 @@ fn client_crypto_config(
     certificate_settings: CertificateSettings,
     validate_server_certificate: bool,
 ) -> Result<rustls::ClientConfig, ProtocolError> {
+    let builder = rustls::ClientConfig::builder_with_provider(Arc::new(tls::provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .internal("configuring the TLS profile")?;
     let client_builder = if !validate_server_certificate {
-        rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+        builder
             .dangerous()
             .with_custom_certificate_verifier(insecure_client_auth::SkipServerVerification::new())
     } else {
@@ -948,8 +951,7 @@ fn client_crypto_config(
             Arc::make_mut(&mut cert_store).add_parsable_certificates(ca_certs);
         }
 
-        rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-            .with_root_certificates(cert_store)
+        builder.with_root_certificates(cert_store)
     };
 
     let mut cfg = if let Some(client_certs) = certificate_settings.client {
@@ -1014,9 +1016,8 @@ pub async fn connect(
     let validate_certificate = authenticates_server(&url);
     let crypto_config = client_crypto_config(alpn, certificate_settings, validate_certificate)?;
 
-    let mut client_config = quinn::ClientConfig::new(Arc::new(
-        QuicClientConfig::try_from(crypto_config).internal("configuring QUIC client crypto")?,
-    ));
+    let mut client_config =
+        quinn::ClientConfig::new(Arc::new(tls::quic_client_config(Arc::new(crypto_config))?));
 
     let mut transport_config = quinn::TransportConfig::default();
     transport_config

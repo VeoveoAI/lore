@@ -73,8 +73,7 @@ mod read_response {
     use std::time::Instant;
 
     use lore_transport::quic::command_header::CommandHeader;
-    use quinn::crypto::rustls::QuicClientConfig;
-    use quinn::crypto::rustls::QuicServerConfig;
+    use lore_transport::tls;
     use rustls::pki_types::CertificateDer;
     use rustls::pki_types::PrivateKeyDer;
     use rustls::pki_types::pem::PemObject;
@@ -91,7 +90,7 @@ mod read_response {
         let der =
             CertificateDer::from_pem_slice(certificate.cert_pem.as_bytes()).expect("certificate");
         let key = PrivateKeyDer::from_pem_slice(certificate.key_pem.as_bytes()).expect("key");
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(tls::provider());
 
         let server_tls = rustls::ServerConfig::builder_with_provider(provider.clone())
             .with_protocol_versions(&[&rustls::version::TLS13])
@@ -100,7 +99,7 @@ mod read_response {
             .with_single_cert(vec![der.clone()], key)
             .expect("server certificate");
         let server_config = quinn::ServerConfig::with_crypto(Arc::new(
-            QuicServerConfig::try_from(server_tls).expect("QUIC server crypto"),
+            tls::quic_server_config(Arc::new(server_tls)).expect("QUIC server crypto"),
         ));
         let loopback: SocketAddr = "127.0.0.1:0".parse().expect("loopback address");
         let server = quinn::Endpoint::server(server_config, loopback).expect("server endpoint");
@@ -114,7 +113,7 @@ mod read_response {
             .with_no_client_auth();
         let mut client = quinn::Endpoint::client(loopback).expect("client endpoint");
         client.set_default_client_config(quinn::ClientConfig::new(Arc::new(
-            QuicClientConfig::try_from(client_tls).expect("QUIC client crypto"),
+            tls::quic_client_config(Arc::new(client_tls)).expect("QUIC client crypto"),
         )));
 
         let connecting = client

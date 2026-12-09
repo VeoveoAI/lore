@@ -269,7 +269,7 @@ connection already gives and one the caller that gave up never learns either way
 
 ### Signing
 
-The client signs with SigV4 in headers, written over `ring`
+The client signs with SigV4 in headers, written over `aws-lc-rs`
 (<https://docs.aws.amazon.com/general/latest/gr/signature-version-4.html>). Signing allocates at most
 two header values per request: its signature and, for a request with a body, the body's SHA-256
 digest.
@@ -760,7 +760,8 @@ entries — the client refuses a longer answer as it decodes it. `GetObject`, th
 streams. The client truncates a service's error message before keeping it, because the service
 chooses that string and it reaches a log line.
 
-**TLS.** The client uses `rustls` with `ring`, as the SDK's connector did, and offers no way to
+**TLS.** The client uses `rustls` with the process's TLS profile (see the
+[post-quantum cryptography profile](2026-12-08-post-quantum-cryptography-profile.md)), and offers no way to
 disable certificate verification. It trusts the platform's root certificates and the webpki roots,
 as the workspace's other `reqwest` clients do (`Cargo.toml`), where the SDK's connector trusted the
 platform's only (`aws-smithy-http-client` 1.5.1, `src/client/tls/rustls_provider.rs`), so the set of

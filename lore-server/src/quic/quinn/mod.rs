@@ -29,6 +29,10 @@ pub fn build_cert_verifier(
     for cert in ca_certs {
         root_store.add(cert)?;
     }
-    let verifier = WebPkiClientVerifier::builder(Arc::new(root_store)).build()?;
+    let verifier = WebPkiClientVerifier::builder_with_provider(
+        Arc::new(root_store),
+        Arc::new(tls::provider()),
+    )
+    .build()?;
     Ok(verifier)
 }

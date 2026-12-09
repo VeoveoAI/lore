@@ -46,7 +46,7 @@ pub(crate) fn test_state(
         token_verification: TokenVerification::Ignore,
         repository_authorizer: Arc::new(AllowAllRepositoryAuthorizer),
         max_file_size: 100,
-        presign_config,
+        presign_config: presign_config.map(Arc::new),
     }
 }
 
@@ -131,7 +131,7 @@ pub(crate) fn presign_config() -> PresignConfig {
 pub(crate) fn presign_config_with_policy(policy: ContentTypePolicy) -> PresignConfig {
     let key_bytes = [0u8; 32];
     PresignConfig {
-        hmac_key: ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &key_bytes),
+        hmac_key: aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, &key_bytes),
         key_id: "test_key_id_1234".to_string(),
         min_ttl_seconds: 1,
         default_ttl_seconds: 3600,

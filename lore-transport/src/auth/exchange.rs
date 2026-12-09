@@ -424,7 +424,7 @@ pub async fn exchange(
     let decoded_token = insecure_decode_token(&token)
         .internal("Could not decode token")
         .map_err(ExchangeError::from)?;
-    verify_jwt_usage_for_remote(&decoded_token.claims, &recipient_domain).map_err(|err| {
+    verify_jwt_usage_for_remote(&decoded_token, &recipient_domain).map_err(|err| {
         lore_warn!("{err}");
         ExchangeError::internal_with_context(
             err,
@@ -454,7 +454,7 @@ pub async fn exchange(
             &token_store_key,
             identity,
             &token,
-            decoded_token.claims.acceptable_root_domains(),
+            decoded_token.acceptable_root_domains(),
             receipt,
         )
         .await
@@ -595,7 +595,7 @@ pub async fn exchange_custom_resource(
     let decoded_token = insecure_decode_token(&token)
         .internal("Could not decode token")
         .map_err(ExchangeError::from)?;
-    verify_jwt_usage_for_remote(&decoded_token.claims, &recipient_domain).map_err(|err| {
+    verify_jwt_usage_for_remote(&decoded_token, &recipient_domain).map_err(|err| {
         lore_warn!("{err}");
         ExchangeError::internal_with_context(
             err,
@@ -625,7 +625,7 @@ pub async fn exchange_custom_resource(
             &token_store_key,
             identity,
             &token,
-            decoded_token.claims.acceptable_root_domains(),
+            decoded_token.acceptable_root_domains(),
             receipt,
         )
         .await

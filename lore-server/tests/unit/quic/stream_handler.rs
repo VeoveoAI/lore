@@ -59,7 +59,6 @@ use quinn::ReadExactError;
 use quinn::RecvStream;
 use quinn::SendStream;
 use quinn::VarInt;
-use quinn::crypto::rustls::QuicClientConfig;
 use quinn_proto::ConnectionIdGenerator;
 use quinn_proto::HashedConnectionIdGenerator;
 use rand::random;
@@ -162,7 +161,8 @@ async fn serve_and_connect_with_window(
     crypto_config.alpn_protocols = vec![protocol.as_bytes().into()];
 
     let mut client_config = ClientConfig::new(Arc::new(
-        QuicClientConfig::try_from(crypto_config).expect("Failed client config"),
+        lore_transport::tls::quic_client_config(Arc::new(crypto_config))
+            .expect("Failed client config"),
     ));
     if let Some(window) = stream_window {
         let mut transport = quinn::TransportConfig::default();
@@ -555,7 +555,8 @@ async fn server_with_mtls_rejects_clients_without_certs() {
             .collect();
 
         let client_config = ClientConfig::new(Arc::new(
-            QuicClientConfig::try_from(crypto_config).expect("Failed client config"),
+            lore_transport::tls::quic_client_config(Arc::new(crypto_config))
+                .expect("Failed client config"),
         ));
 
         let mut endpoint = Endpoint::client(client_addr).expect("Failed to create client endpoint");
@@ -872,7 +873,8 @@ async fn unsupported_protocol_rejects_client() {
             .collect();
 
         let client_config = ClientConfig::new(Arc::new(
-            QuicClientConfig::try_from(crypto_config).expect("Failed client config"),
+            lore_transport::tls::quic_client_config(Arc::new(crypto_config))
+                .expect("Failed client config"),
         ));
 
         let mut endpoint = Endpoint::client(client_addr).expect("Failed to create client endpoint");
@@ -1255,7 +1257,8 @@ async fn test_v4_authorize_put_get_query_stop() {
             .collect();
 
         let client_config = ClientConfig::new(Arc::new(
-            QuicClientConfig::try_from(crypto_config).expect("Failed client config"),
+            lore_transport::tls::quic_client_config(Arc::new(crypto_config))
+                .expect("Failed client config"),
         ));
 
         let mut endpoint = Endpoint::client(client_addr).expect("Failed to create client endpoint");
@@ -1679,7 +1682,8 @@ async fn connect_new_client(server_addr: SocketAddr) -> (Endpoint, quinn::Connec
         .with_no_client_auth();
     crypto_config.alpn_protocols = vec![MOCK_PROTOCOL.as_bytes().into()];
     let client_config = ClientConfig::new(Arc::new(
-        QuicClientConfig::try_from(crypto_config).expect("Failed client config"),
+        lore_transport::tls::quic_client_config(Arc::new(crypto_config))
+            .expect("Failed client config"),
     ));
 
     let mut endpoint =
@@ -2266,7 +2270,6 @@ mod handle_stream {
     use std::future::Future;
     use std::task::Poll;
 
-    use quinn::crypto::rustls::QuicServerConfig;
     use rustls::pki_types::CertificateDer;
     use rustls::pki_types::PrivateKeyDer;
     use rustls::pki_types::pem::PemObject;
@@ -2291,7 +2294,8 @@ mod handle_stream {
             .with_single_cert(chain, key)
             .expect("server certificate");
         let server_config = quinn::ServerConfig::with_crypto(Arc::new(
-            QuicServerConfig::try_from(server_tls).expect("QUIC server crypto"),
+            lore_transport::tls::quic_server_config(Arc::new(server_tls))
+                .expect("QUIC server crypto"),
         ));
         let loopback: SocketAddr = "127.0.0.1:0".parse().expect("loopback address");
         let server = Endpoint::server(server_config, loopback).expect("server endpoint");
@@ -2302,7 +2306,8 @@ mod handle_stream {
             .with_no_client_auth();
         let mut client = Endpoint::client(loopback).expect("client endpoint");
         client.set_default_client_config(ClientConfig::new(Arc::new(
-            QuicClientConfig::try_from(client_tls).expect("QUIC client crypto"),
+            lore_transport::tls::quic_client_config(Arc::new(client_tls))
+                .expect("QUIC client crypto"),
         )));
 
         let connecting = client

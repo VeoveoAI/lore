@@ -11,11 +11,28 @@ use axum::Json;
 use axum::Router;
 use axum::extract::State;
 use axum::routing::get;
+use jsonwebtoken::Algorithm;
 use jsonwebtoken::DecodingKey;
 use jsonwebtoken::jwk::Jwk;
 use lore_server::auth::jwk::*;
 use serde_json::json;
 use tokio::net::TcpListener;
+
+use crate::test_keys;
+use crate::test_keys::Family;
+
+/// The algorithm a cached classical key verifies, or `None` for an ML-DSA-87 key.
+fn classical_algorithm(key: &VerificationKey) -> Option<Algorithm> {
+    match key {
+        VerificationKey::Classical(key) => Some(key.algorithm()),
+        VerificationKey::MlDsa87(_) => None,
+    }
+}
+
+/// A key set of `keys`, as an endpoint serves it.
+fn jwks_of(keys: &[serde_json::Value]) -> String {
+    json!({ "keys": keys }).to_string()
+}
 
 async fn jwks_handler(State(requests): State<Arc<AtomicUsize>>) -> Json<serde_json::Value> {
     let kid = if requests.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -26,11 +43,11 @@ async fn jwks_handler(State(requests): State<Arc<AtomicUsize>>) -> Json<serde_js
 
     Json(json!({
         "keys": [{
-            "kty": "oct",
+            "kty": "RSA",
             "use": "sig",
             "kid": kid,
-            "alg": "HS256",
-            "k": "c2VjcmV0"
+            "n": RSA_N,
+            "e": RSA_E,
         }]
     }))
 }
@@ -85,7 +102,7 @@ async fn loads_keys_from_file_url() {
 
     std::fs::write(
         &jwks_path,
-        r#"{"keys":[{"kty":"EC","crv":"P-256","x":"MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4","y":"4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFGI","alg":"ES256","kid":"test-key-1"}]}"#,
+        jwks_of(&[test_keys::key(Family::Es384, "test-key-1").jwk()]),
     )
     .unwrap();
 
@@ -100,11 +117,11 @@ async fn loads_keys_from_file_url() {
     let result = service.fetch_new_keys(None).await;
     assert!(result.is_ok(), "{result:?}");
 
-    let (_, algorithm) = service
+    let key = service
         .get_key("test-key-1")
         .await
         .expect("key should be cached after loading from file");
-    assert_eq!(algorithm, jsonwebtoken::Algorithm::ES256);
+    assert_eq!(classical_algorithm(&key), Some(Algorithm::ES384));
 }
 
 #[tokio::test]
@@ -126,16 +143,12 @@ fn service() -> JwkServiceImpl {
 }
 
 fn cache_a_key(service: &JwkServiceImpl) {
-    let jwk: Jwk = serde_json::from_str(
-        r#"{"kty":"oct","alg":"HS256","kid":"cached","k":"c2VjcmV0LWtleS1tYXRlcmlhbA"}"#,
-    )
-    .expect("parse test jwk");
+    let key = test_keys::ml_dsa("cached");
     service.cached_set.insert(
         "cached".to_string(),
         JWKServiceKey {
-            decoding_key: DecodingKey::from_secret(b"secret-key-material"),
-            algorithm: jsonwebtoken::Algorithm::HS256,
-            jwk,
+            jwk: key.jwk(),
+            key: key.verification_key(),
         },
     );
 }
@@ -406,12 +419,10 @@ fn an_ec_key_is_not_usable_with_an_rsa_algorithm() {
 }
 
 /// An upgrade canary rather than a test of logic this server owns. The load-time check
-/// asks `jsonwebtoken` which pairings it will accept, so this pins that answer: if a
-/// future version widened or narrowed it, or moved the family check after the token is
-/// parsed, this fails here rather than somewhere further from the cause.
-///
-/// The probe answers from the key's family alone, so it does not care that none of these
-/// keys ever signed anything.
+/// asks `jsonwebtoken` which family a key and an algorithm belong to, so this pins that
+/// answer: if a future version widened or narrowed it, this fails here rather than somewhere
+/// further from the cause. Which of the pairings this server accepts is
+/// [`a_key_is_used_only_with_an_accepted_algorithm_of_its_type`]'s business.
 #[test]
 fn jsonwebtoken_pairs_each_algorithm_with_one_key_type() {
     use jsonwebtoken::Algorithm;
@@ -516,10 +527,10 @@ async fn unusable_key_does_not_discard_the_rest() {
         service.get_cached_key("enc").is_none(),
         "the encryption key is skipped"
     );
-    let (_, algorithm) = service
+    let key = service
         .get_cached_key("sig")
         .expect("the signing key survives its neighbour");
-    assert_eq!(algorithm, jsonwebtoken::Algorithm::RS256);
+    assert_eq!(classical_algorithm(&key), Some(Algorithm::RS256));
 
     std::fs::remove_file(&path).ok();
 }
@@ -534,6 +545,7 @@ async fn a_key_whose_algorithm_does_not_match_its_type_is_skipped() {
         &format!(
             r#"{{"keys":[
                     {{"kty":"RSA","use":"sig","alg":"HS256","kid":"confused","n":"{RSA_N}","e":"{RSA_E}"}},
+                    {{"kty":"RSA","use":"sig","alg":"ES384","kid":"mislabelled","n":"{RSA_N}","e":"{RSA_E}"}},
                     {{"kty":"RSA","use":"sig","kid":"sig","n":"{RSA_N}","e":"{RSA_E}"}}
                 ]}}"#
         ),
@@ -547,6 +559,10 @@ async fn a_key_whose_algorithm_does_not_match_its_type_is_skipped() {
     assert!(
         service.get_cached_key("confused").is_none(),
         "an RSA key labelled HS256 must not be cached"
+    );
+    assert!(
+        service.get_cached_key("mislabelled").is_none(),
+        "nor one labelled with an accepted algorithm of another type"
     );
     assert!(service.get_cached_key("sig").is_some());
 
@@ -703,10 +719,214 @@ async fn a_duplicate_kid_keeps_the_last_key_listed() {
 
     service.fetch_new_keys(None).await.expect("fetch");
 
-    let (_, algorithm) = service
+    let key = service
         .get_cached_key("dup")
         .expect("one of them is cached");
-    assert_eq!(algorithm, jsonwebtoken::Algorithm::PS256);
+    assert_eq!(classical_algorithm(&key), Some(Algorithm::PS256));
+
+    std::fs::remove_file(&path).ok();
+}
+
+/// Each key of a set is read on its own into the key it verifies with, or the reason it is
+/// skipped. Only RS256/384/512, PS256/384/512, ES384 on P-384 and ML-DSA-87 are accepted.
+#[test]
+fn a_key_is_used_only_with_an_accepted_algorithm_of_its_type() {
+    let ml_dsa = test_keys::ml_dsa("the-key");
+    let akp = |change: &dyn Fn(&mut serde_json::Map<String, serde_json::Value>)| {
+        let mut jwk = ml_dsa.jwk();
+        change(jwk.as_object_mut().expect("an object"));
+        jwk
+    };
+    let rsa = |fields: serde_json::Value| {
+        let mut jwk = json!({"kty": "RSA", "kid": "k", "n": RSA_N, "e": RSA_E});
+        jwk.as_object_mut()
+            .expect("an object")
+            .extend(fields.as_object().expect("an object").clone());
+        jwk
+    };
+    let p256 = |alg: &str| json!({"kty": "EC", "crv": "P-256", "kid": "k", "alg": alg, "x": EC_X, "y": EC_Y});
+
+    let accepted: [(&str, serde_json::Value, Option<Algorithm>); 5] = [
+        ("ML-DSA-87", ml_dsa.jwk(), None),
+        (
+            "RS256, inferred",
+            rsa(json!({"use": "sig"})),
+            Some(Algorithm::RS256),
+        ),
+        (
+            "PS512",
+            rsa(json!({"alg": "PS512"})),
+            Some(Algorithm::PS512),
+        ),
+        (
+            "ES384 on P-384",
+            test_keys::key(Family::Es384, "k").jwk(),
+            Some(Algorithm::ES384),
+        ),
+        (
+            "ML-DSA-87 with verify among its key_ops",
+            akp(&|jwk| {
+                jwk.remove("use");
+                jwk.insert("key_ops".into(), json!(["verify"]));
+            }),
+            None,
+        ),
+    ];
+    for (case, jwk, algorithm) in accepted {
+        let (kid, key) = verification_key(&jwk).unwrap_or_else(|reason| panic!("{case}: {reason}"));
+        assert_eq!(Some(kid.as_str()), jwk["kid"].as_str(), "{case}");
+        assert_eq!(classical_algorithm(&key), algorithm, "{case}");
+    }
+
+    let refused: [(&str, serde_json::Value, UnusableKey); 16] = [
+        ("not an object", json!(7), UnusableKey::Malformed),
+        (
+            "no kid",
+            akp(&|jwk| {
+                jwk.remove("kid");
+            }),
+            UnusableKey::NoKeyId,
+        ),
+        (
+            "HS256",
+            json!({"kty": "oct", "kid": "k", "alg": "HS256", "k": "c2VjcmV0"}),
+            UnusableKey::AlgorithmNotAccepted,
+        ),
+        (
+            "RSA labelled HS256",
+            rsa(json!({"alg": "HS256"})),
+            UnusableKey::AlgorithmNotAccepted,
+        ),
+        (
+            "RSA labelled ES384",
+            rsa(json!({"alg": "ES384"})),
+            UnusableKey::AlgorithmMismatch,
+        ),
+        (
+            "RSA for encryption",
+            rsa(json!({"use": "enc"})),
+            UnusableKey::NoSignatureAlgorithm,
+        ),
+        ("ES256", p256("ES256"), UnusableKey::AlgorithmNotAccepted),
+        (
+            "P-256 labelled ES384",
+            p256("ES384"),
+            UnusableKey::CurveNotP384,
+        ),
+        (
+            "EdDSA",
+            json!({"kty": "OKP", "crv": "Ed25519", "kid": "k", "alg": "EdDSA", "x": ED_X}),
+            UnusableKey::AlgorithmNotAccepted,
+        ),
+        (
+            "ML-DSA-65",
+            akp(&|jwk| {
+                jwk.insert("alg".into(), json!("ML-DSA-65"));
+            }),
+            UnusableKey::AlgorithmNotAccepted,
+        ),
+        (
+            "AKP without alg",
+            akp(&|jwk| {
+                jwk.remove("alg");
+            }),
+            UnusableKey::AlgorithmNotAccepted,
+        ),
+        (
+            "ML-DSA-87 for encryption",
+            akp(&|jwk| {
+                jwk.insert("use".into(), json!("enc"));
+            }),
+            UnusableKey::NotForVerification,
+        ),
+        (
+            "ML-DSA-87 without pub",
+            akp(&|jwk| {
+                jwk.remove("pub");
+            }),
+            UnusableKey::Malformed,
+        ),
+        (
+            "ML-DSA-87 with pub not base64url",
+            akp(&|jwk| {
+                jwk.insert("pub".into(), json!("not base64url!"));
+            }),
+            UnusableKey::Malformed,
+        ),
+        (
+            "ML-DSA-87 with a short pub",
+            akp(&|jwk| {
+                jwk.insert("pub".into(), json!("AAAA"));
+            }),
+            UnusableKey::Undecodable,
+        ),
+        (
+            "ML-DSA-87 under an id that is not its thumbprint",
+            ml_dsa.jwk_as("k"),
+            UnusableKey::KeyIdNotThumbprint,
+        ),
+    ];
+    for (case, jwk, expected) in refused {
+        let refused = verification_key(&jwk).err();
+        assert_eq!(refused, Some(expected), "{case}");
+    }
+}
+
+/// A set may mix ML-DSA-87 and classical keys, and every usable key in it is loaded.
+#[tokio::test]
+async fn a_mixed_set_of_ml_dsa_87_and_rsa_keys_loads_both() {
+    let ml_dsa = test_keys::ml_dsa("the-key");
+    let (service, path, _dir) = service_over_jwks(
+        "a_mixed_set_of_ml_dsa_87_and_rsa_keys_loads_both",
+        &jwks_of(&[
+            ml_dsa.jwk(),
+            json!({"kty": "RSA", "use": "sig", "kid": "rsa", "n": RSA_N, "e": RSA_E}),
+        ]),
+    );
+
+    service.fetch_new_keys(None).await.expect("fetch");
+
+    let key = service
+        .get_cached_key(&ml_dsa.kid())
+        .expect("the ML-DSA-87 key");
+    assert!(matches!(key, VerificationKey::MlDsa87(_)));
+    let key = service.get_cached_key("rsa").expect("the RSA key");
+    assert_eq!(classical_algorithm(&key), Some(Algorithm::RS256));
+
+    let verifier = lore_server::auth::jwt::JwtVerifier {
+        jwk_service: Arc::new(service),
+        jwt_issuer: Some(vec!["https://login.example.com".to_string()]),
+        jwt_audience: Some(vec!["Lore".to_string()]),
+        jwt_typ: None,
+        exchange_issuer: None,
+    };
+    let verified = verifier
+        .verify_token(&ml_dsa.sign(&claims_from("https://login.example.com")))
+        .await
+        .expect("a token signed by the ML-DSA-87 key verifies");
+    assert_eq!(verified.user_id, "alice");
+
+    std::fs::remove_file(&path).ok();
+}
+
+/// A set of nothing but keys this server does not accept — HMAC, ES256 and `EdDSA` — loads
+/// nothing, and is a failed fetch.
+#[tokio::test]
+async fn a_set_of_hmac_es256_and_eddsa_keys_loads_nothing() {
+    let (service, path, _dir) = service_over_jwks(
+        "a_set_of_hmac_es256_and_eddsa_keys_loads_nothing",
+        &jwks_of(&[
+            json!({"kty": "oct", "use": "sig", "kid": "hmac", "alg": "HS256", "k": "c2VjcmV0"}),
+            json!({"kty": "EC", "crv": "P-256", "kid": "p256", "alg": "ES256", "x": EC_X, "y": EC_Y}),
+            json!({"kty": "OKP", "crv": "Ed25519", "kid": "ed", "alg": "EdDSA", "x": ED_X}),
+        ]),
+    );
+
+    let result = service.fetch_new_keys(None).await;
+    assert!(
+        matches!(result, Err(JWKServiceError::NoUsableKeys)),
+        "{result:?}"
+    );
 
     std::fs::remove_file(&path).ok();
 }
@@ -901,11 +1121,18 @@ async fn moved_discovery_handler(State(state): State<DiscoveryState>) -> String 
     )
 }
 
-const STUB_JWKS: &str =
-    r#"{"keys":[{"kty":"oct","use":"sig","kid":"sig","alg":"HS256","k":"dGhlLXNlY3JldA"}]}"#;
+/// The ML-DSA-87 key the stub providers serve, so a discovery test can verify a real token
+/// end to end.
+const STUB_KEY: &str = "the-key";
 
-/// One HS256 key, so a discovery test can verify a real token end to end.
-/// `dGhlLXNlY3JldA` is `the-secret`.
+static STUB_JWKS: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| jwks_of(&[test_keys::ml_dsa(STUB_KEY).jwk()]));
+
+/// The id of the key the stub providers serve.
+fn stub_kid() -> String {
+    test_keys::ml_dsa(STUB_KEY).kid()
+}
+
 async fn discovered_jwks_handler(State(state): State<DiscoveryState>) -> axum::response::Response {
     use axum::response::IntoResponse;
 
@@ -920,7 +1147,7 @@ async fn discovered_jwks_handler(State(state): State<DiscoveryState>) -> axum::r
 }
 
 async fn moved_jwks_handler() -> String {
-    STUB_JWKS.to_string()
+    STUB_JWKS.clone()
 }
 
 async fn spawn_discovery_provider(
@@ -948,7 +1175,7 @@ async fn spawn_discovery_provider_serving(
         oversized,
         redirect,
         redirect_jwks,
-        STUB_JWKS,
+        STUB_JWKS.as_str(),
     )
     .await
 }
@@ -1000,22 +1227,18 @@ async fn spawn_provider(
     provider
 }
 
-/// A token from `issuer` for `alice`, valid for a minute, signed with HS256 under the key
-/// id the stub key sets use.
-fn signed_token(issuer: &str, secret: &[u8]) -> String {
-    let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256);
-    header.kid = Some("sig".to_string());
+/// Claims from `issuer` for `alice`, valid for a minute.
+fn claims_from(issuer: &str) -> serde_json::Value {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let claims = json!({"iss": issuer, "sub": "alice", "aud": "Lore", "iat": now, "exp": now + 60});
-    jsonwebtoken::encode(
-        &header,
-        &claims,
-        &jsonwebtoken::EncodingKey::from_secret(secret),
-    )
-    .expect("encode test token")
+    json!({"iss": issuer, "sub": "alice", "aud": "Lore", "iat": now, "exp": now + 60})
+}
+
+/// A token from `issuer` for `alice`, signed with the stub providers' ML-DSA-87 key.
+fn signed_token(issuer: &str) -> String {
+    test_keys::ml_dsa(STUB_KEY).sign(&claims_from(issuer))
 }
 
 fn discovering_service(provider: &DiscoveryProvider) -> JwkServiceImpl {
@@ -1034,7 +1257,7 @@ async fn keys_resolve_through_discovery_and_a_token_verifies() {
     let service = discovering_service(&provider);
 
     service.fetch_new_keys(None).await.expect("discovery fetch");
-    assert!(service.get_cached_key("sig").is_some());
+    assert!(service.get_cached_key(&stub_kid()).is_some());
 
     let verifier = lore_server::auth::jwt::JwtVerifier {
         jwk_service: Arc::new(service),
@@ -1043,7 +1266,7 @@ async fn keys_resolve_through_discovery_and_a_token_verifies() {
         jwt_typ: None,
         exchange_issuer: None,
     };
-    let token = signed_token(&provider.base, b"the-secret");
+    let token = signed_token(&provider.base);
 
     let verified = verifier
         .verify_token(&token)
@@ -1066,7 +1289,7 @@ async fn an_explicit_endpoint_skips_discovery() {
 
     service.fetch_new_keys(None).await.expect("fetch");
 
-    assert!(service.get_cached_key("sig").is_some());
+    assert!(service.get_cached_key(&stub_kid()).is_some());
     assert_eq!(
         provider.discovery_requests.load(Ordering::SeqCst),
         0,
@@ -1174,7 +1397,7 @@ async fn a_redirecting_discovered_jwks_endpoint_is_refused() {
         "the redirect must fail the fetch: {result:?}"
     );
     assert!(
-        service.get_cached_key("sig").is_none(),
+        service.get_cached_key(&stub_kid()).is_none(),
         "no key may be cached through a redirected fetch"
     );
 }
@@ -1192,7 +1415,7 @@ async fn an_explicit_endpoint_may_still_redirect() {
         .fetch_new_keys(None)
         .await
         .expect("an explicit endpoint follows the redirect as it always has");
-    assert!(service.get_cached_key("sig").is_some());
+    assert!(service.get_cached_key(&stub_kid()).is_some());
 }
 
 /// A redirect from the discovery endpoint is refused, not followed. The redirect
@@ -1258,7 +1481,7 @@ async fn discovery_uses_the_first_of_several_issuers() {
     .expect("the first issuer is a URL");
 
     service.fetch_new_keys(None).await.expect("fetch");
-    assert!(service.get_cached_key("sig").is_some());
+    assert!(service.get_cached_key(&stub_kid()).is_some());
 }
 
 /// No endpoint and nothing to discover against is a configuration error at
@@ -1311,18 +1534,32 @@ async fn an_oversized_jwks_response_is_refused() {
 }
 
 /// The verifier the server builds from `[server.auth]`, with a token exchange issuer apart
-/// from the login issuer. Both providers serve one HS256 key under the same key id, so only
-/// choosing the keys by `iss` keeps one provider's key from verifying the other's tokens.
+/// from the login issuer. Both providers serve one ES384 key under the same key id, so only
+/// choosing the keys by `iss` keeps one provider's key from verifying the other's tokens. An
+/// ML-DSA-87 key's id is its thumbprint, so two of them never share one.
 mod separate_exchange_issuer {
+    use std::sync::LazyLock;
+
     use lore_server::auth::jwt::JwtVerifier;
     use lore_server::auth::jwt::JwtVerifierError;
     use lore_server::settings::AuthSettings;
 
     use super::*;
 
-    /// `other-secret`, under the key id [`STUB_JWKS`] uses.
-    const OTHER_JWKS: &str =
-        r#"{"keys":[{"kty":"oct","use":"sig","kid":"sig","alg":"HS256","k":"b3RoZXItc2VjcmV0"}]}"#;
+    const LOGIN_KEY: &str = "login-key";
+    const EXCHANGE_KEY: &str = "exchange-key";
+
+    fn jwks(key: &str) -> String {
+        jwks_of(&[test_keys::key(Family::Es384, key).jwk_as("sig")])
+    }
+
+    static LOGIN_JWKS: LazyLock<String> = LazyLock::new(|| jwks(LOGIN_KEY));
+    static EXCHANGE_JWKS: LazyLock<String> = LazyLock::new(|| jwks(EXCHANGE_KEY));
+
+    /// A token from `issuer` signed by the ES384 key `key` under the shared key id.
+    fn signed_token(issuer: &str, key: &str) -> String {
+        test_keys::key(Family::Es384, key).sign_as("sig", &claims_from(issuer))
+    }
 
     fn auth(login: &str, exchange: &str, jwk_endpoint: Option<&str>) -> AuthSettings {
         let jwk = jwk_endpoint
@@ -1354,23 +1591,23 @@ mod separate_exchange_issuer {
 
     #[tokio::test]
     async fn each_issuer_verifies_only_its_own_tokens() {
-        let login = spawn_discovery_provider(None, false).await;
-        let exchange = spawn_discovery_provider_with_jwks(OTHER_JWKS).await;
+        let login = spawn_discovery_provider_with_jwks(LOGIN_JWKS.as_str()).await;
+        let exchange = spawn_discovery_provider_with_jwks(EXCHANGE_JWKS.as_str()).await;
         let verifier = JwtVerifier::from_settings(&auth(&login.base, &exchange.base, None))
             .await
             .expect("both key sets are fetched");
 
         verifier
-            .verify_token(&signed_token(&login.base, b"the-secret"))
+            .verify_token(&signed_token(&login.base, LOGIN_KEY))
             .await
             .expect("the login issuer's token verifies");
         verifier
-            .verify_token(&signed_token(&exchange.base, b"other-secret"))
+            .verify_token(&signed_token(&exchange.base, EXCHANGE_KEY))
             .await
             .expect("the exchange issuer's token verifies");
         for forged in [
-            signed_token(&exchange.base, b"the-secret"),
-            signed_token(&login.base, b"other-secret"),
+            signed_token(&exchange.base, LOGIN_KEY),
+            signed_token(&login.base, EXCHANGE_KEY),
         ] {
             let error = verifier
                 .verify_token(&forged)
@@ -1384,8 +1621,8 @@ mod separate_exchange_issuer {
     /// token in the exchange issuer's name.
     #[tokio::test]
     async fn the_jwk_endpoint_never_serves_the_exchange_issuer() {
-        let login = spawn_discovery_provider(None, false).await;
-        let exchange = spawn_discovery_provider_with_jwks(OTHER_JWKS).await;
+        let login = spawn_discovery_provider_with_jwks(LOGIN_JWKS.as_str()).await;
+        let exchange = spawn_discovery_provider_with_jwks(EXCHANGE_JWKS.as_str()).await;
         let endpoint = format!("{}/jwks", login.base);
         let verifier =
             JwtVerifier::from_settings(&auth(&login.base, &exchange.base, Some(&endpoint)))
@@ -1393,20 +1630,20 @@ mod separate_exchange_issuer {
                 .expect("both key sets are fetched");
 
         let error = verifier
-            .verify_token(&signed_token(&exchange.base, b"the-secret"))
+            .verify_token(&signed_token(&exchange.base, LOGIN_KEY))
             .await
             .expect_err("the login issuer's key doesn't verify the exchange issuer's tokens");
         assert!(is_signature_failure(&error), "{error:?}");
         verifier
-            .verify_token(&signed_token(&exchange.base, b"other-secret"))
+            .verify_token(&signed_token(&exchange.base, EXCHANGE_KEY))
             .await
             .expect("the exchange issuer's token verifies");
     }
 
     #[tokio::test]
     async fn an_unreachable_exchange_issuer_fails_construction() {
-        let login = spawn_discovery_provider(None, false).await;
-        let exchange = spawn_discovery_provider_with_jwks(OTHER_JWKS).await;
+        let login = spawn_discovery_provider_with_jwks(LOGIN_JWKS.as_str()).await;
+        let exchange = spawn_discovery_provider_with_jwks(EXCHANGE_JWKS.as_str()).await;
         let unreachable = {
             let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
             format!("http://{}", listener.local_addr().expect("address"))

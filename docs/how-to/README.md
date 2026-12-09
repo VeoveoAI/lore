@@ -16,6 +16,7 @@ How-To guides are directions. Each one walks through a specific problem or towar
 - [Run a machine server for containers](run-a-machine-server-for-containers.md) — serve the containers of a build machine from one Lore server and one content cache, each container through a socket of its own.
 - [Isolate work in a scope](isolate-work-in-a-scope.md) — create a scope, create and push branches in it, and rename, archive and restore it.
 - [Write view filters and ignore files](write-view-filters-and-ignore-files.md) — choose what reaches your working tree and what you can commit, with one rule syntax.
+- [Check that Lore Server accepts an identity provider](check-that-lore-server-accepts-an-identity-provider.md) — confirm a provider's TLS, keys and tokens fit the post-quantum cryptography profile before the server depends on them.
 
 ## Suggested starting points
 

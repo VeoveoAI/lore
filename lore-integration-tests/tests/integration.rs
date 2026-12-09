@@ -38,6 +38,13 @@ const _: () = assert!(
 /// when the call passes no shared store. Reading the machine's fails tests that
 /// pass elsewhere, and writing it puts test data in a real store.
 ///
+/// Installs the TLS profile, as every Lore entry point does, before any test builds a client.
+#[cfg(test)]
+#[ctor::ctor]
+fn install_tls_profile() {
+    lore_transport::tls::install().expect("the TLS profile installs");
+}
+
 /// A constructor because the environment is process-wide: this runs before
 /// `main`, and so before the threads that would make writing to it a data race.
 #[cfg(test)]

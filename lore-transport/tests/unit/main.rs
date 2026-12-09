@@ -12,9 +12,17 @@ mod grpc;
 mod local_socket;
 mod quic;
 mod session;
+mod tls;
 mod types;
 mod uds;
 mod user_agent;
+
+/// Installs the TLS profile as the process's provider, as Lore's programs do first in `main`, so
+/// that the clients the tests build take it.
+#[ctor::ctor]
+fn install_tls_profile() {
+    lore_transport::tls::install().expect("the TLS profile installs");
+}
 
 /// Points the token store at a directory of this process's own, in its fallback form, so that no
 /// test reads or writes the developer's credentials or keyring. It is removed when the process

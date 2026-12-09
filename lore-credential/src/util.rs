@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
-use ring::digest::SHA256;
-use ring::digest::digest;
+use aws_lc_rs::digest::SHA256;
+use aws_lc_rs::digest::digest;
 use url::ParseError;
 use url::Url;
 

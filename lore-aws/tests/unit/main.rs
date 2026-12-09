@@ -10,3 +10,9 @@ mod aws;
 mod clients;
 mod dynamodb;
 mod store;
+
+/// Installs the TLS profile, as every Lore entry point does, before any test builds a client.
+#[ctor::ctor]
+fn install_tls_profile() {
+    lore_transport::tls::install().expect("the TLS profile installs");
+}

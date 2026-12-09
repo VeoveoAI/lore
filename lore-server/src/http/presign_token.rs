@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
+use aws_lc_rs::hmac;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use ring::hmac;
 use serde::Deserialize;
 use serde::Serialize;
 use thiserror::Error;
@@ -51,8 +51,8 @@ pub fn sign(payload: &PresignTokenPayload, key: &hmac::Key) -> String {
 
 /// The hex-encoded SHA-256 digest of `token`, which names a token in logs without revealing it.
 pub fn token_hash(token: &str) -> String {
-    hex::encode(ring::digest::digest(
-        &ring::digest::SHA256,
+    hex::encode(aws_lc_rs::digest::digest(
+        &aws_lc_rs::digest::SHA256,
         token.as_bytes(),
     ))
 }

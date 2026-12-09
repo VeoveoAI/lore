@@ -15,6 +15,7 @@ use thiserror::Error;
 use tokio::sync::OnceCell;
 use tokio_util::task::AbortOnDropHandle;
 
+use super::HttpClientError;
 use super::MAX_RESPONSE_BYTES;
 use super::body_excerpt;
 use super::http_client;
@@ -63,6 +64,11 @@ pub enum DiscoveryError {
     Malformed {
         issuer: String,
         source: serde_json::Error,
+    },
+    #[error("OIDC discovery for '{issuer}' has no HTTP client: {source}")]
+    Client {
+        issuer: String,
+        source: HttpClientError,
     },
     #[error("OIDC discovery request for '{issuer}' failed: {source}")]
     Request {
@@ -233,11 +239,11 @@ async fn fetch(
         "{}/.well-known/openid-configuration",
         issuer.trim_end_matches('/')
     );
-    let request = match http_client() {
-        Ok(client) => client.get(&url).send().await,
-        Err(source) => Err(source),
+    let client = match http_client() {
+        Ok(client) => client,
+        Err(source) => return Err(DiscoveryError::Client { issuer, source }),
     };
-    let mut response = match request {
+    let mut response = match client.get(&url).send().await {
         Ok(response) => response,
         Err(source) => return Err(DiscoveryError::Request { issuer, source }),
     };

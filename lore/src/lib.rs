@@ -39,6 +39,9 @@ pub use lore_base::version::LORE_LIBRARY_VERSION;
 pub use lore_error_set as error_set;
 pub use lore_revision::global::AuthSettings;
 pub use lore_revision::global::load_auth_settings;
+pub use lore_transport::tls::TlsProfileError;
+/// Installs the TLS profile as the process's provider; a program calls it first in `main`.
+pub use lore_transport::tls::install as install_tls_profile;
 
 /// Time allowed for each wait shutdown drives from a synchronous caller: the drains before the
 /// runtime shutdown, whose timeout in `lore_revision::interface::shutdown` it matches, and the

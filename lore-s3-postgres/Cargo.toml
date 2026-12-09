@@ -16,7 +16,7 @@ lore-aws = { workspace = true }
 lore-base = { workspace = true }
 lore-error-set = { workspace = true }
 lore-storage = { workspace = true }
-sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio-rustls", "postgres"] }
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres"] }
 tokio = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 

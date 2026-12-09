@@ -693,8 +693,9 @@ async fn connect_to_endpoint(remote: &str) -> Result<Channel, ProtocolError> {
         .keep_alive_timeout(Duration::from_secs(keep_alive_timeout));
 
     if endpoint.uri().scheme_str() == Some("https") {
+        let tls = grpc_client_tls_config().internal("the TLS profile")?;
         endpoint = endpoint
-            .tls_config(grpc_client_tls_config())
+            .tls_config(tls)
             .internal_with(|| format!("configuring TLS for {remote}"))?;
     }
     let user_agent = crate::user_agent();

@@ -778,7 +778,8 @@ mod handler {
             .scope(execution, async move {
                 let repository = format!("{}", random::<RepositoryId>());
                 let mut forger = presign_config();
-                forger.hmac_key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &[1u8; 32]);
+                forger.hmac_key =
+                    aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, &[1u8; 32]);
                 let token = token_expiring_far_ahead(&repository, MISSING_ADDRESS, &forger);
                 let state = Arc::new(test_state(
                     immutable_store,

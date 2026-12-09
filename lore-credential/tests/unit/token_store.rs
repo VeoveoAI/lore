@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
+use aws_lc_rs::aead::AES_256_GCM;
+use aws_lc_rs::aead::NONCE_LEN;
+use aws_lc_rs::aead::NonceSequence;
 use base64::prelude::BASE64_STANDARD;
 use base64::prelude::Engine as _;
 use lore_credential::IdentityToken;
@@ -29,9 +32,6 @@ use lore_credential::token_store::test_util::store_file;
 use lore_credential::token_store::test_util::stored_login;
 use lore_credential::token_store::tokens_only_for_recipient_domain;
 use lore_credential::token_store::vulnerable_all_tokens;
-use ring::aead::AES_256_GCM;
-use ring::aead::NONCE_LEN;
-use ring::aead::NonceSequence;
 
 #[test]
 fn refresh_token_serde_default_none() {

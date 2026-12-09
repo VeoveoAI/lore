@@ -10,7 +10,6 @@ use std::time::Duration;
 
 use lore_base::error::PluginConfigError;
 use lore_hashicorp::consul::client;
-use lore_hashicorp::consul::client::Consul;
 use lore_hashicorp::consul::client::RsConsul;
 use lore_hashicorp::consul::service_peer_discovery::ServicePeerDiscoveryBuilder;
 use lore_hashicorp::telemetry::NomadResourceDetector;
@@ -89,7 +88,16 @@ impl TopologyPluginFactory for ConsulTopologyPluginFactory {
             client::Config::from_env()
         };
 
-        let consul_client = Consul::new(consul_client_config);
+        let consul_client = client::consul_with_provider(
+            consul_client_config,
+            Arc::new(lore_transport::tls::provider()),
+        )
+        .map_err(|e| {
+            PluginError::from(PluginConfigError {
+                plugin_name: plugin_name.to_string(),
+                message: format!("Failed to configure TLS for the Consul client: {e}"),
+            })
+        })?;
         let rs_consul: RsConsul = consul_client.into();
 
         let mut builder =

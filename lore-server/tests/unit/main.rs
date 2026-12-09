@@ -25,6 +25,7 @@ mod server;
 mod settings;
 mod store;
 mod telemetry;
+mod test_keys;
 mod topology;
 mod uds;
 mod uds_server;
@@ -35,4 +36,10 @@ mod util;
 #[ctor::ctor]
 fn init_test_policies() {
     lore_storage::assume_server_policies();
+}
+
+/// Installs the TLS profile, as `server_main` does, before any test builds a TLS client.
+#[ctor::ctor]
+fn install_tls_profile() {
+    lore_transport::tls::install().expect("the TLS profile installs");
 }

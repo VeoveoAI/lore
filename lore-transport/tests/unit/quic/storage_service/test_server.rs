@@ -33,7 +33,6 @@ use lore_transport::quic::command_header::CommandHeader;
 use lore_transport::quic::storage_service::Command;
 use lore_transport::quic::storage_service::client::StorageClient;
 use lore_transport::traits::Storage;
-use quinn::crypto::rustls::QuicServerConfig;
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::PrivateKeyDer;
 use rustls::pki_types::pem::PemObject;
@@ -214,17 +213,16 @@ impl TestStorageServer {
             CertificateDer::from_pem_slice(certificate.cert_pem.as_bytes()).expect("certificate"),
         ];
         let key = PrivateKeyDer::from_pem_slice(certificate.key_pem.as_bytes()).expect("key");
-        let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .expect("TLS 1.3")
-        .with_no_client_auth()
-        .with_single_cert(chain, key)
-        .expect("server certificate");
+        let mut tls =
+            rustls::ServerConfig::builder_with_provider(Arc::new(lore_transport::tls::provider()))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .expect("TLS 1.3")
+                .with_no_client_auth()
+                .with_single_cert(chain, key)
+                .expect("server certificate");
         tls.alpn_protocols = vec![b"lore-storage/0.4".to_vec()];
         let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(
-            QuicServerConfig::try_from(tls).expect("QUIC server crypto"),
+            lore_transport::tls::quic_server_config(Arc::new(tls)).expect("QUIC server crypto"),
         ));
         Arc::get_mut(&mut server_config.transport)
             .expect("fresh transport config")

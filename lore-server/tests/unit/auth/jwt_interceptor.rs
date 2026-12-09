@@ -6,15 +6,11 @@ use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
-use jsonwebtoken::Algorithm;
-use jsonwebtoken::DecodingKey;
-use jsonwebtoken::EncodingKey;
-use jsonwebtoken::Header;
-use jsonwebtoken::encode;
 use lore_base::types::Context;
 use lore_revision::lore::RepositoryId;
 use lore_server::auth::jwk::JWKService;
 use lore_server::auth::jwk::JWKServiceError;
+use lore_server::auth::jwk::VerificationKey;
 use lore_server::auth::jwt::AuthorizationToken;
 use lore_server::auth::jwt::JwtVerifier;
 use lore_server::auth::jwt::TokenVerification;
@@ -24,7 +20,9 @@ use serde_json::json;
 use tonic::metadata::MetadataValue;
 use tonic::service::Interceptor;
 
-const SIGNING_SECRET: &str = "the-secret";
+use crate::test_keys;
+
+const SIGNING_KEY: &str = "the-key";
 
 /// Serves the signing key from the cache, so [`authorize`] answers on its synchronous
 /// path and these tests need no runtime.
@@ -33,21 +31,15 @@ struct CachedJWKService;
 
 #[async_trait::async_trait]
 impl JWKService for CachedJWKService {
-    async fn get_key(&self, _kid: &str) -> Result<(DecodingKey, Algorithm), JWKServiceError> {
+    async fn get_key(&self, _kid: &str) -> Result<VerificationKey, JWKServiceError> {
         Ok(self.get_cached_key("").expect("always cached"))
     }
 
-    fn get_cached_key(&self, _kid: &str) -> Option<(DecodingKey, Algorithm)> {
-        Some((
-            DecodingKey::from_secret(SIGNING_SECRET.as_ref()),
-            Algorithm::HS256,
-        ))
+    fn get_cached_key(&self, _kid: &str) -> Option<VerificationKey> {
+        Some(test_keys::ml_dsa(SIGNING_KEY).verification_key())
     }
 
-    async fn refresh_key(
-        &self,
-        _kid: &str,
-    ) -> Result<Option<(DecodingKey, Algorithm)>, JWKServiceError> {
+    async fn refresh_key(&self, _kid: &str) -> Result<Option<VerificationKey>, JWKServiceError> {
         Ok(None)
     }
 }
@@ -63,14 +55,7 @@ fn interceptor() -> JWTInterceptor {
 }
 
 fn encode_token(claims: &serde_json::Value) -> String {
-    let mut header = Header::new(Algorithm::HS256);
-    header.kid = Some("the kid".into());
-    encode(
-        &header,
-        claims,
-        &EncodingKey::from_secret(SIGNING_SECRET.as_ref()),
-    )
-    .unwrap()
+    test_keys::ml_dsa(SIGNING_KEY).sign(claims)
 }
 
 /// A verifiable token carrying no resource claim, so it holds a grant for no

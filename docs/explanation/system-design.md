@@ -2072,6 +2072,14 @@ The same token format works across transports. The protocol carries the JWT in
 transport-appropriate envelopes (a header in gRPC, an authorize payload in QUIC), and the
 server validates it the same way.
 
+A token is signed with ML-DSA-87, or, by an identity provider that signs classically, with
+RSA or ECDSA on P-384. The server checks the same claims whichever algorithm signed it, and
+refuses HMAC, ES256 and EdDSA tokens before it looks up a key. Every connection that carries
+a token runs TLS 1.3 with AES-256-GCM and prefers ML-KEM-1024 key exchange, so a recorded
+session doesn't rest on a classical key exchange alone.
+[ADR-00048](../developing/decisions/00048-tls-runs-on-aws-lc-rs-with-the-cnsa-2-0-profile.md) and
+[ADR-00049](../developing/decisions/00049-tokens-verify-with-ml-dsa-87-or-an-accepted-classical-algorithm.md) record both rules.
+
 #### 17.4 Authorization scope
 
 A token's resource list grants access to specific repository partitions: the partition is the

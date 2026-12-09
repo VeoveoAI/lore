@@ -8,17 +8,13 @@ use std::time::UNIX_EPOCH;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use jsonwebtoken::Algorithm;
-use jsonwebtoken::DecodingKey;
-use jsonwebtoken::EncodingKey;
-use jsonwebtoken::Header;
-use jsonwebtoken::encode;
 use lore_base::types::Address;
 use lore_base::types::Context;
 use lore_proto::ObliterateRequest;
 use lore_revision::lore::RepositoryId;
 use lore_server::auth::jwk::JWKService;
 use lore_server::auth::jwk::JWKServiceError;
+use lore_server::auth::jwk::VerificationKey;
 use lore_server::auth::jwt::AuthorizationToken;
 use lore_server::auth::jwt::JwtVerifier;
 use lore_server::auth::jwt::ResourcePermission;
@@ -38,9 +34,9 @@ use tonic::metadata::MetadataValue;
 
 use crate::notification::testing::MockNotificationSender;
 use crate::store::test_support::test_store_create;
+use crate::test_keys;
 
-const ALGORITHM: Algorithm = Algorithm::HS256;
-const SIGNING_SECRET: &str = "obliterate-test-secret";
+const SIGNING_KEY: &str = "obliterate-test-key";
 
 mockall::mock! {
     TestJWKService {}
@@ -50,17 +46,17 @@ mockall::mock! {
         async fn get_key(
             &self,
             kid: &str,
-        ) -> Result<(DecodingKey, jsonwebtoken::Algorithm), JWKServiceError>;
+        ) -> Result<VerificationKey, JWKServiceError>;
 
         fn get_cached_key(
             &self,
             kid: &str,
-        ) -> Option<(DecodingKey, jsonwebtoken::Algorithm)>;
+        ) -> Option<VerificationKey>;
 
         async fn refresh_key(
             &self,
             kid: &str,
-        ) -> Result<Option<(DecodingKey, jsonwebtoken::Algorithm)>, JWKServiceError>;
+        ) -> Result<Option<VerificationKey>, JWKServiceError>;
     }
 }
 
@@ -106,17 +102,14 @@ fn signed_jwt(resources: Option<Vec<ResourcePermission>>, groups: Option<Vec<Str
         extra: Default::default(),
         identity: None,
     };
-    let key = EncodingKey::from_secret(SIGNING_SECRET.as_ref());
-    let mut header = Header::new(ALGORITHM);
-    header.kid = Some("test-kid".to_string());
-    encode(&header, &claims, &key).unwrap()
+    test_keys::ml_dsa(SIGNING_KEY).sign(&claims)
 }
 
 fn good_key_service() -> MockTestJWKService {
     let mut service = MockTestJWKService::new();
     service
         .expect_get_key()
-        .returning(|_| Ok((DecodingKey::from_secret(SIGNING_SECRET.as_ref()), ALGORITHM)));
+        .returning(|_| Ok(test_keys::ml_dsa(SIGNING_KEY).verification_key()));
     service
 }
 

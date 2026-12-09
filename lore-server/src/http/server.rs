@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use anyhow::anyhow;
+use aws_lc_rs::hmac;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::middleware;
@@ -24,7 +25,6 @@ use hex;
 use lore_base::lore_spawn_net;
 use lore_telemetry::http_tower_layer::HttpMetricsLayer;
 use lore_telemetry::user_agent_filter::UserAgentFilter;
-use ring::hmac;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
@@ -73,7 +73,9 @@ pub struct ServerState {
     pub token_verification: TokenVerification,
     pub repository_authorizer: Arc<dyn RepositoryAuthorizer>,
     pub max_file_size: u64,
-    pub presign_config: Option<PresignConfig>,
+    /// Shared rather than held inline: every request clones the state, and the HMAC key is an
+    /// AWS-LC context of about a kilobyte that cloning would copy.
+    pub presign_config: Option<Arc<PresignConfig>>,
 }
 
 pub struct ServerHealth {
@@ -321,7 +323,7 @@ fn build_router(
         token_verification,
         repository_authorizer,
         max_file_size: settings.max_file_size,
-        presign_config,
+        presign_config: presign_config.map(Arc::new),
     };
 
     Ok(create_router(shared_state, health, settings))

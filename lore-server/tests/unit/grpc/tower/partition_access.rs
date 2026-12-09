@@ -603,42 +603,36 @@ async fn the_authorization_timeout_does_not_bound_the_inner_service() {
 }
 
 mod behind_the_interceptor {
-    use jsonwebtoken::Algorithm;
-    use jsonwebtoken::DecodingKey;
-    use jsonwebtoken::EncodingKey;
-    use jsonwebtoken::Header;
-    use jsonwebtoken::encode;
     use lore_server::auth::jwk::JWKService;
     use lore_server::auth::jwk::JWKServiceError;
+    use lore_server::auth::jwk::VerificationKey;
     use lore_server::auth::jwt::JwtVerifier;
     use lore_server::auth::jwt_interceptor::JWTInterceptor;
     use serde_json::json;
     use tonic::service::interceptor::InterceptedService;
 
     use super::*;
+    use crate::test_keys;
 
-    const SIGNING_SECRET: &str = "the-secret";
+    const SIGNING_KEY: &str = "the-key";
 
     #[derive(Debug)]
     struct CachedJWKService;
 
     #[async_trait]
     impl JWKService for CachedJWKService {
-        async fn get_key(&self, _kid: &str) -> Result<(DecodingKey, Algorithm), JWKServiceError> {
+        async fn get_key(&self, _kid: &str) -> Result<VerificationKey, JWKServiceError> {
             Ok(self.get_cached_key("").expect("always cached"))
         }
 
-        fn get_cached_key(&self, _kid: &str) -> Option<(DecodingKey, Algorithm)> {
-            Some((
-                DecodingKey::from_secret(SIGNING_SECRET.as_ref()),
-                Algorithm::HS256,
-            ))
+        fn get_cached_key(&self, _kid: &str) -> Option<VerificationKey> {
+            Some(test_keys::ml_dsa(SIGNING_KEY).verification_key())
         }
 
         async fn refresh_key(
             &self,
             _kid: &str,
-        ) -> Result<Option<(DecodingKey, Algorithm)>, JWKServiceError> {
+        ) -> Result<Option<VerificationKey>, JWKServiceError> {
             Ok(None)
         }
     }
@@ -665,25 +659,16 @@ mod behind_the_interceptor {
             interceptor,
         );
 
-        let token = {
-            let mut header = Header::new(Algorithm::HS256);
-            header.kid = Some("the kid".into());
-            encode(
-                &header,
-                &json!({
-                    "iss": "the issuer",
-                    "sub": "the bearer",
-                    "aud": "Lore",
-                    "iat": 1,
-                    "exp": std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap()
-                        .as_secs() + 60,
-                }),
-                &EncodingKey::from_secret(SIGNING_SECRET.as_ref()),
-            )
-            .unwrap()
-        };
+        let token = test_keys::ml_dsa(SIGNING_KEY).sign(&json!({
+            "iss": "the issuer",
+            "sub": "the bearer",
+            "aud": "Lore",
+            "iat": 1,
+            "exp": std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() + 60,
+        }));
         let mut request = request(Some(repository()), false);
         request.headers_mut().insert(
             "authorization",

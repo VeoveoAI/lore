@@ -25,17 +25,13 @@ use axum::response::IntoResponse;
 use axum::response::Response;
 use axum_test::TestServer;
 use bytes::Bytes;
-use jsonwebtoken::Algorithm;
-use jsonwebtoken::DecodingKey;
-use jsonwebtoken::EncodingKey;
-use jsonwebtoken::Header;
-use jsonwebtoken::encode;
 use lore_base::runtime::LORE_CONTEXT;
 use lore_base::types::Address;
 use lore_base::types::Context;
 use lore_revision::fragment;
 use lore_server::auth::jwk::JWKService;
 use lore_server::auth::jwk::JWKServiceError;
+use lore_server::auth::jwk::VerificationKey;
 use lore_server::auth::jwt::AuthorizationToken;
 use lore_server::auth::jwt::JwtVerifier;
 use lore_server::auth::jwt::ResourcePermission;
@@ -55,6 +51,10 @@ use crate::http::test_utils::put_compressed_content;
 use crate::http::test_utils::test_state;
 use crate::http::test_utils::write_fragmented_content;
 use crate::store::test_support::test_store_create;
+use crate::test_keys;
+
+/// The key the tests' tokens are signed with.
+const SIGNING_KEY: &str = "test-key";
 
 #[tokio::test]
 async fn test_server_is_up_and_listening() {
@@ -217,10 +217,6 @@ async fn test_address_works_with_jwt_verifier_and_good_token() {
 
             // Create a valid token, with a kid (which is what's checked for now, so it breaks if/when we check further)
             let auth_header = HeaderName::from_static("authorization");
-            let jwt_header = Header {
-                kid: Some("a_kid".to_owned()),
-                ..Default::default()
-            };
 
             let expiration = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -245,8 +241,7 @@ async fn test_address_works_with_jwt_verifier_and_good_token() {
                 extra: Default::default(),
                 identity: None,
             };
-            let jwt_key = EncodingKey::from_secret("test-secret".as_ref());
-            let bearer = encode(&jwt_header, &jwt_claims, &jwt_key).unwrap();
+            let bearer = test_keys::ml_dsa(SIGNING_KEY).sign(&jwt_claims);
             let bearer_header_string = format!("Bearer {bearer}");
             let bearer_header = HeaderValue::from_str(bearer_header_string.as_str()).unwrap();
             let response = test_server
@@ -423,9 +418,9 @@ mockall::mock! {
 
     #[async_trait::async_trait]
     impl JWKService for KeySource {
-        async fn get_key(&self, kid: &str) -> Result<(DecodingKey, Algorithm), JWKServiceError>;
-        fn get_cached_key(&self, kid: &str) -> Option<(DecodingKey, Algorithm)>;
-        async fn refresh_key(&self, kid: &str) -> Result<Option<(DecodingKey, Algorithm)>, JWKServiceError>;
+        async fn get_key(&self, kid: &str) -> Result<VerificationKey, JWKServiceError>;
+        fn get_cached_key(&self, kid: &str) -> Option<VerificationKey>;
+        async fn refresh_key(&self, kid: &str) -> Result<Option<VerificationKey>, JWKServiceError>;
     }
 }
 
@@ -448,12 +443,7 @@ fn token_for(repository: Option<Context>) -> HeaderValue {
         }),
         ..Default::default()
     };
-    let header = Header {
-        kid: Some("a_kid".to_owned()),
-        alg: Algorithm::HS256,
-        ..Default::default()
-    };
-    let token = encode(&header, &claims, &EncodingKey::from_secret(b"test-secret")).unwrap();
+    let token = test_keys::ml_dsa(SIGNING_KEY).sign(&claims);
     HeaderValue::from_str(&format!("Bearer {token}")).unwrap()
 }
 
@@ -485,7 +475,7 @@ async fn a_token_for_one_repository_is_refused_on_another() {
 
             let mut keys = MockKeySource::new();
             keys.expect_get_key()
-                .returning(|_| Ok((DecodingKey::from_secret(b"test-secret"), Algorithm::HS256)));
+                .returning(|_| Ok(test_keys::ml_dsa(SIGNING_KEY).verification_key()));
             // A signature that fails asks once whether the key has rotated: it has not.
             keys.expect_refresh_key().returning(|_| Ok(None));
             let health = ServerHealth::new_without_availability(immutable_store.clone());
@@ -547,25 +537,16 @@ async fn a_token_for_one_repository_is_refused_on_another() {
             assert_eq!(response.status_code(), StatusCode::FORBIDDEN);
 
             // A token that is not signed by the issuer's key is refused too.
-            let forged = encode(
-                &Header {
-                    kid: Some("a_kid".to_owned()),
-                    alg: Algorithm::HS256,
-                    ..Default::default()
-                },
-                &AuthorizationToken {
-                    user_id: "a-person".to_string(),
-                    audience: vec!["lore".to_string()],
-                    expires: u64::MAX / 2,
-                    resources: Some(vec![ResourcePermission {
-                        resource_id: format!("urc-{granted}"),
-                        permission: vec!["read".to_string()],
-                    }]),
-                    ..Default::default()
-                },
-                &EncodingKey::from_secret(b"another-secret"),
-            )
-            .unwrap();
+            let forged = test_keys::ml_dsa("another-key").sign(&AuthorizationToken {
+                user_id: "a-person".to_string(),
+                audience: vec!["lore".to_string()],
+                expires: u64::MAX / 2,
+                resources: Some(vec![ResourcePermission {
+                    resource_id: format!("urc-{granted}"),
+                    permission: vec!["read".to_string()],
+                }]),
+                ..Default::default()
+            });
             let response = server
                 .get(&url(granted))
                 .add_header(

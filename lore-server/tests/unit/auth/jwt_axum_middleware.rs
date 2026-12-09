@@ -10,16 +10,12 @@ use axum::http::HeaderName;
 use axum::http::HeaderValue;
 use axum::http::StatusCode as HttpStatusCode;
 use axum_test::TestServer;
-use jsonwebtoken::Algorithm;
-use jsonwebtoken::DecodingKey;
-use jsonwebtoken::EncodingKey;
-use jsonwebtoken::Header;
-use jsonwebtoken::encode;
 use lore_base::runtime::LORE_CONTEXT;
 use lore_base::types::Context;
 use lore_revision::fragment;
 use lore_server::auth::jwk::JWKService;
 use lore_server::auth::jwk::JWKServiceError;
+use lore_server::auth::jwk::VerificationKey;
 use lore_server::auth::jwt::AuthorizationToken;
 use lore_server::auth::jwt::JwtVerifier;
 use lore_server::auth::jwt::ResourcePermission;
@@ -37,9 +33,9 @@ use serde_json::json;
 
 use crate::http::test_utils::presign_config;
 use crate::store::test_support::test_store_create;
+use crate::test_keys;
 
-const ALGORITHM: Algorithm = Algorithm::HS256;
-const SIGNING_SECRET: &str = "axum-middleware-test-secret";
+const SIGNING_KEY: &str = "axum-middleware-test-key";
 const TEST_AUDIENCE: &str = "lore-test";
 
 mockall::mock! {
@@ -47,20 +43,11 @@ mockall::mock! {
 
     #[async_trait::async_trait]
     impl JWKService for TestJWKService {
-        async fn get_key(
-            &self,
-            kid: &str,
-        ) -> Result<(DecodingKey, jsonwebtoken::Algorithm), JWKServiceError>;
+        async fn get_key(&self, kid: &str) -> Result<VerificationKey, JWKServiceError>;
 
-        fn get_cached_key(
-            &self,
-            kid: &str,
-        ) -> Option<(DecodingKey, jsonwebtoken::Algorithm)>;
+        fn get_cached_key(&self, kid: &str) -> Option<VerificationKey>;
 
-        async fn refresh_key(
-            &self,
-            kid: &str,
-        ) -> Result<Option<(DecodingKey, jsonwebtoken::Algorithm)>, JWKServiceError>;
+        async fn refresh_key(&self, kid: &str) -> Result<Option<VerificationKey>, JWKServiceError>;
     }
 }
 
@@ -68,7 +55,7 @@ fn verifier() -> JwtVerifier {
     let mut jwk_service = MockTestJWKService::new();
     jwk_service
         .expect_get_key()
-        .returning(|_| Ok((DecodingKey::from_secret(SIGNING_SECRET.as_ref()), ALGORITHM)));
+        .returning(|_| Ok(test_keys::ml_dsa(SIGNING_KEY).verification_key()));
     JwtVerifier {
         jwk_service: Arc::new(jwk_service),
         jwt_issuer: None,
@@ -92,14 +79,7 @@ fn bearer(resources: Option<Vec<ResourcePermission>>) -> HeaderValue {
         resources,
         ..Default::default()
     };
-    let mut header = Header::new(ALGORITHM);
-    header.kid = Some("test-kid".to_string());
-    let token = encode(
-        &header,
-        &claims,
-        &EncodingKey::from_secret(SIGNING_SECRET.as_ref()),
-    )
-    .unwrap();
+    let token = test_keys::ml_dsa(SIGNING_KEY).sign(&claims);
     HeaderValue::from_str(&format!("Bearer {token}")).unwrap()
 }
 
@@ -307,7 +287,7 @@ async fn presign_needs_presign() {
                     token_verification,
                     repository_authorizer,
                     max_file_size: 100,
-                    presign_config: Some(presign_config()),
+                    presign_config: Some(Arc::new(presign_config())),
                 };
                 let health = ServerHealth::new_without_availability(immutable_store.clone());
                 TestServer::new(create_router(

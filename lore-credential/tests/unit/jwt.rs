@@ -81,11 +81,65 @@ fn claims_of_a_token_without_an_expiry_decode() {
     );
 }
 
+/// Claims are read without reading the header, so a token signed with ML-DSA-87, an algorithm
+/// `jsonwebtoken` cannot name, decodes like any other.
+#[test]
+fn an_ml_dsa_87_token_decodes() {
+    let (key, _seed) = veoveo_jose::SigningKey::generate().expect("an ML-DSA-87 key");
+    let claims = serde_json::json!({
+        "iss": "i",
+        "sub": "alice",
+        "exp": 2_000_000_000u64,
+        "aud": ["example.com"],
+        "root_domains": ["a.example.com"],
+    });
+    let token = key.sign(Some("at+jwt"), &claims).expect("signs");
+
+    assert_eq!(
+        lore_credential::insecure_decode_claims(&token).expect("the claims decode"),
+        claims
+    );
+    let decoded = lore_credential::insecure_decode_token(&token).expect("the token decodes");
+    assert_eq!(decoded.acceptable_root_domains(), vec!["a.example.com"]);
+    assert_eq!(identity_from_token(&token), "alice");
+    let info = user_info_from_token(token).expect("the user info decodes");
+    assert_eq!(info.expires, 2_000_000_000_000);
+}
+
+/// What is not a compact JWT with a claims object is refused, whatever its header says.
+#[test]
+fn what_is_not_a_token_with_claims_is_refused() {
+    use lore_credential::TokenDecodeError;
+
+    for (token, refused) in [
+        ("", "compact"),
+        ("one.two", "compact"),
+        ("a.e30.c.d", "compact"),
+        ("a.!!!.c", "encoding"),
+        ("a.WzFd.c", "claims"),
+    ] {
+        let error = lore_credential::insecure_decode_claims(token).expect_err("not a token");
+        let matched = match error {
+            TokenDecodeError::NotCompact => "compact",
+            TokenDecodeError::Encoding(_) => "encoding",
+            TokenDecodeError::Claims(_) => "claims",
+        };
+        assert_eq!(matched, refused, "{token}");
+    }
+}
+
+/// `insecure_decode_token` needs `exp`, where `insecure_decode_claims` does not.
+#[test]
+fn a_token_without_an_expiry_does_not_decode_to_user_info() {
+    let token = token_with_claims(r#"{"iss":"i","sub":"alice","aud":"lore"}"#);
+    assert!(lore_credential::insecure_decode_token(&token).is_err());
+    assert!(lore_credential::insecure_decode_claims(&token).is_ok());
+}
+
 fn domains_of(claims: &str) -> Vec<String> {
     let token = token_with_claims(claims);
     lore_credential::insecure_decode_token(&token)
         .expect("the token decodes")
-        .claims
         .acceptable_root_domains()
 }
 

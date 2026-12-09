@@ -14,6 +14,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use lore_base::env::CallEnvironment;
 use lore_base::error::InvalidArguments;
+use lore_base::lore_error;
 use lore_base::runtime::runtime_shutdown_timeout;
 use lore_base::text::TextNotUtf8;
 use lore_base::text::ValidateText;
@@ -1051,7 +1052,11 @@ fn execution_initialize() {
             }
         }
 
-        let _ = install_crypto_provider();
+        // A host program that installed another provider keeps it; Lore's TLS clients then
+        // refuse to connect, since they build their configurations from the TLS profile only.
+        if let Err(err) = lore_transport::tls::install() {
+            lore_error!("{err}");
+        }
         lore_base::env::find_context_environment_with(|context| {
             context
                 .downcast_ref::<ExecutionContext>()?
@@ -1305,13 +1310,6 @@ impl ExecutionContext {
     pub async fn set_user_id(&self, id: &str) {
         *self.user_id.lock().await = id.to_string();
     }
-}
-
-fn install_crypto_provider() -> Result<(), String> {
-    rustls::crypto::CryptoProvider::install_default(rustls::crypto::ring::default_provider())
-        .map_err(|current| {
-            format!("Trying to install default crypto provider, but one is already installed? (current: {current:?})")
-        })
 }
 
 /// A metadata value, tagged by the kind of value it holds.

@@ -11,6 +11,18 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::RwLock;
 
+use aws_lc_rs::aead::AES_256_GCM;
+use aws_lc_rs::aead::Aad;
+use aws_lc_rs::aead::BoundKey;
+use aws_lc_rs::aead::NONCE_LEN;
+use aws_lc_rs::aead::Nonce;
+use aws_lc_rs::aead::NonceSequence;
+use aws_lc_rs::aead::OpeningKey;
+use aws_lc_rs::aead::SealingKey;
+use aws_lc_rs::aead::UnboundKey;
+use aws_lc_rs::error::Unspecified;
+use aws_lc_rs::rand::SecureRandom;
+use aws_lc_rs::rand::SystemRandom;
 use base64::prelude::BASE64_STANDARD;
 use base64::prelude::Engine as _;
 use lore_base::directories::project_directory;
@@ -25,18 +37,6 @@ use lore_base::lore_debug;
 use lore_base::lore_trace;
 use lore_base::lore_warn;
 use lore_error_set::prelude::*;
-use ring::aead::AES_256_GCM;
-use ring::aead::Aad;
-use ring::aead::BoundKey;
-use ring::aead::NONCE_LEN;
-use ring::aead::Nonce;
-use ring::aead::NonceSequence;
-use ring::aead::OpeningKey;
-use ring::aead::SealingKey;
-use ring::aead::UnboundKey;
-use ring::error::Unspecified;
-use ring::rand::SecureRandom;
-use ring::rand::SystemRandom;
 use serde::Deserialize;
 use serde::Serialize;
 use tokio::sync::MappedMutexGuard;
@@ -1343,7 +1343,7 @@ where
             refresh_expires,
             scope,
         } => {
-            let claims = crate::jwt::insecure_decode_token(&token).map(|decoded| decoded.claims);
+            let claims = crate::jwt::insecure_decode_token(&token);
             match claims {
                 Ok(claims) if claims.identity() == Some(identity) => {
                     let mut acceptable_root_domains = claims.acceptable_root_domains();
@@ -1874,8 +1874,8 @@ impl NonceSequence for SingleNonceSequence {
 /// enables for its own tests.
 #[cfg(feature = "test-util")]
 pub mod test_util {
-    use ring::aead::NONCE_LEN;
-    use ring::aead::NonceSequence;
+    use aws_lc_rs::aead::NONCE_LEN;
+    use aws_lc_rs::aead::NonceSequence;
 
     use super::IdentityToken;
     use super::RemoteIdentity;
